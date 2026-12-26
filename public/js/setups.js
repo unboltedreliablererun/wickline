@@ -154,6 +154,7 @@ export const EXCLUDED = Object.freeze({
   'wickline.paperTicket': 'paper trading order ticket',
   'wickline.paperQty': 'last paper trading quantities',
   'wickline.sideTab': 'last open side panel tab',
+  'wickline.details': 'symbol details under the watchlist: height and whether it is open',
   'wickline.marketGroup': 'last open market group',
   'wickline.editorScript': 'last script open in the editor',
   'wickline.editorLang': 'language new scripts start in (Pine Script or JavaScript)',

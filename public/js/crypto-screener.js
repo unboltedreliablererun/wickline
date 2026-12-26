@@ -1,5 +1,5 @@
-// The Screener's "Crypto futures" tab: every USDT/USDC perpetual of one exchange (Binance, Bybit or
-// OKX), read straight from its public API, so it also works on the static website without a server.
+// The Screener's "Crypto" tab: every USDT/USDC perpetual, or every USDT/USDC spot pair, of one
+// exchange (Binance, Bybit or OKX), read straight from its public API, so it also works on the static website without a server.
 //
 //  1. One or two requests give every contract's price, 24h change, volume and (mostly) funding; again every 20 s.
 //  2. The hourly candles of the most traded contracts then load a few at a time, for the 1h/4h/7d
@@ -78,6 +78,50 @@ export const EXCHANGES = {
   },
 };
 
+// The same for spot pairs, which have no funding or open interest.
+const spotRow = (src, id, base, quote, p, c, v) => ({ s: `${src}:${id}`, id, base, quote, p, c, v, fund: null, next: null, oi: null, cat: '' });
+const byQuote = (id) => { const quote = PERP_QUOTES.find((q) => id.endsWith(q) && id.length > q.length); return quote ? [id.slice(0, -quote.length), quote] : null; };
+export const SPOT_EXCHANGES = {
+  BINANCE: {
+    name: 'Binance', gap: 60,
+    async list() {
+      // MINI leaves out what isn't shown here: the list has thousands of pairs.
+      return (await binanceGet('BINANCE', '/api/v3/ticker/24hr?type=MINI')).map((r) => {
+        const pair = byQuote(r.symbol), p = num(r.lastPrice), v = num(r.quoteVolume);
+        return pair && v > 0 ? spotRow('BINANCE', r.symbol, ...pair, p, change(p, num(r.openPrice)), v) : null; // no trades in a day: delisted
+      }).filter(Boolean);
+    },
+    candles: async (id) => (await binanceGet('BINANCE', `/api/v3/klines?symbol=${encodeURIComponent(id)}&interval=1h&limit=${CANDLES}`))
+      .map((k) => ({ t: +k[0], h: +k[2], l: +k[3], c: +k[4], v: +k[7] })),
+  },
+  BYBIT: {
+    name: 'Bybit', gap: 60,
+    async list() {
+      return ((await bybitGet('BYBIT', '/v5/market/tickers?category=spot')).result?.list || []).map((r) => {
+        const pair = byQuote(r.symbol), pcnt = num(r.price24hPcnt);
+        return pair ? spotRow('BYBIT', r.symbol, ...pair, num(r.lastPrice), pcnt == null ? null : pcnt * 100, num(r.turnover24h)) : null;
+      }).filter(Boolean);
+    },
+    candles: async (id) => ((await bybitGet('BYBIT', `/v5/market/kline?category=spot&symbol=${encodeURIComponent(id)}&interval=60&limit=${CANDLES}`)).result?.list || [])
+      .map((k) => ({ t: +k[0], h: +k[2], l: +k[3], c: +k[4], v: +k[6] })).reverse(),
+  },
+  OKX: {
+    name: 'OKX', gap: 120,
+    async list() {
+      return ((await okxGet('OKX', '/api/v5/market/tickers?instType=SPOT')).data || []).map((r) => {
+        const [base, quote] = r.instId.split('-'), p = num(r.last);
+        return PERP_QUOTES.includes(quote) ? spotRow('OKX', r.instId, base, quote, p, change(p, num(r.open24h)), num(r.volCcy24h)) : null; // spot turnover is in the quote currency
+      }).filter(Boolean);
+    },
+    candles: async (id) => ((await okxGet('OKX', `/api/v5/market/candles?instId=${encodeURIComponent(id)}&bar=1H&limit=${CANDLES}`)).data || [])
+      .map((k) => ({ t: +k[0], h: +k[2], l: +k[3], c: +k[4], v: +k[7] })).reverse(),
+  },
+};
+const MARKETS = {
+  futures: { label: 'Futures', exchanges: EXCHANGES, key: 'src', poll: POLL_MS },
+  spot: { label: 'Spot', exchanges: SPOT_EXCHANGES, key: 'spotSrc', poll: 30000 }, // its list is a much larger download
+};
+
 // --- metrics --------------------------------------------------------------------------------
 
 function emaLast(a, len) {
@@ -136,8 +180,8 @@ export const FUTURES_IDEAS = [
   { id: 'downtrend', label: t('sc.idea.downtrend'), hint: 'Price below its 50-hour average, and that below the 200-hour one', filter: (r) => has(r, 'downtrend'), sort: ['d7', 1] },
   { id: 'oversold', label: t('sc.idea.oversold'), hint: 'RSI (14, hourly) at 30 or less', filter: (r) => has(r, 'oversold'), sort: ['rsi', 1] },
   { id: 'overbought', label: t('sc.idea.overbought'), hint: 'RSI (14, hourly) at 70 or more', filter: (r) => has(r, 'overbought'), sort: ['rsi', -1] },
-  { id: 'fundhigh', label: 'High funding', hint: 'Longs pay shorts 0.02% or more per funding period', filter: (r) => r.fund >= 0.02, sort: ['fund', -1] },
-  { id: 'fundneg', label: 'Negative funding', hint: 'Shorts pay longs', filter: (r) => r.fund != null && r.fund < 0, sort: ['fund', 1] },
+  { id: 'fundhigh', futures: true, label: 'High funding', hint: 'Longs pay shorts 0.02% or more per funding period', filter: (r) => r.fund >= 0.02, sort: ['fund', -1] },
+  { id: 'fundneg', futures: true, label: 'Negative funding', hint: 'Shorts pay longs', filter: (r) => r.fund != null && r.fund < 0, sort: ['fund', 1] },
 ];
 const ideaOf = (id) => FUTURES_IDEAS.find((x) => x.id === id) || FUTURES_IDEAS[0];
 
@@ -167,11 +211,12 @@ const ROWS = 300;
 const within = (p, ms) => Promise.race([p, new Promise((_, no) => { setTimeout(() => no(new Error('No answer')), ms); })]);
 
 export class CryptoScreener {
-  /** state: { src, idea, vol, quote, cat }, kept with the Screener's own by save(). */
-  constructor({ body, onPick, getActiveSymbol, state, save }) {
-    Object.assign(this, { body, onPick, getActiveSymbol, save });
-    this.state = Object.assign(state, { src: null, idea: 'active', vol: 1e7, quote: '', cat: '', ...state });
-    if (!EXCHANGES[this.state.src]) this.state.src = null;
+  /** state: { market, src, spotSrc, idea, vol, quote, cat }, kept with the Screener's own by save(). onMarket: futures or spot was picked. */
+  constructor({ body, onPick, getActiveSymbol, state, save, onMarket }) {
+    Object.assign(this, { body, onPick, getActiveSymbol, save, onMarket });
+    this.state = Object.assign(state, { market: 'futures', src: null, spotSrc: null, idea: 'active', vol: 1e7, quote: '', cat: '', ...state });
+    if (!Object.hasOwn(MARKETS, this.state.market)) this.state.market = 'futures';
+    for (const m of Object.values(MARKETS)) if (!Object.hasOwn(m.exchanges, this.state[m.key] ?? '')) this.state[m.key] = null;
     this.rows = [];
     this.candles = new Map(); // app symbol → { t, bars, oi, fund, next } (or { t, failed })
     this.sort = null;
@@ -184,10 +229,17 @@ export class CryptoScreener {
     body.addEventListener('keydown', (e) => this.onKey(e));
   }
 
+  get market() { return MARKETS[this.state.market]; }
+  get exchanges() { return this.market.exchanges; }
+  get spot() { return this.state.market === 'spot'; }
+  /** The exchange picked for this market (each market remembers its own), or null before the first answer. */
+  get src() { return this.state[this.market.key]; }
+  set src(v) { this.state[this.market.key] = v; }
+
   start() {
     this.on = true;
     const run = ++this.run;
-    if (!this.rows.length) this.message('Loading crypto futures…', 'Reading every USDT and USDC perpetual contract.');
+    if (!this.rows.length) this.message(`Loading crypto ${this.spot ? 'spot pairs' : 'futures'}…`, `Reading every USDT and USDC ${this.spot ? 'pair' : 'perpetual contract'}.`);
     else { this.renderShell(); this.render(); }
     this.load(run);
   }
@@ -210,16 +262,16 @@ export class CryptoScreener {
     if (run !== this.run) return;
     if (!document.hidden || !this.rows.length) {
       // Until an exchange has been picked, the first one that answers is used: some networks block some of them.
-      const order = this.state.src ? [this.state.src] : Object.keys(EXCHANGES);
+      const order = this.src ? [this.src] : Object.keys(this.exchanges);
       let rows = null, error = null, src = null;
       for (src of order) {
-        try { rows = await within(EXCHANGES[src].list(), 15000); if (rows.length) break; rows = null; } catch (e) { error = e; }
+        try { rows = await within(this.exchanges[src].list(), 15000); if (rows.length) break; rows = null; } catch (e) { error = e; }
         if (run !== this.run) return;
       }
       if (run !== this.run) return;
       if (rows) {
         const first = !this.rows.length;
-        if (!this.state.src) { this.state.src = src; this.save(); }
+        if (!this.src) { this.src = src; this.save(); }
         this.rows = rows;
         this.updated = Date.now();
         this.failed = null;
@@ -227,13 +279,13 @@ export class CryptoScreener {
         this.render();
         this.loadDetails(run);
       } else if (!this.rows.length) {
-        const others = Object.keys(EXCHANGES).filter((k) => k !== this.state.src);
-        this.message(this.state.src ? `Can't reach ${EXCHANGES[this.state.src].name}` : "Can't reach any of the exchanges",
+        const others = Object.keys(this.exchanges).filter((k) => k !== this.src);
+        this.message(this.src ? `Can't reach ${this.exchanges[this.src].name}` : "Can't reach any of the exchanges",
           `${error?.message || 'No answer'}. Your internet provider or network may block it.`,
-          `<span>${(this.state.src ? others : Object.keys(EXCHANGES)).map((k) => `<button class="sc-stat link" data-src="${k}">Try ${EXCHANGES[k].name}</button>`).join(' ')}</span>`);
+          `<span>${others.map((k) => `<button class="sc-stat link" data-src="${k}">Try ${this.exchanges[k].name}</button>`).join(' ')} ${this.marketSwitch()}</span>`);
       } else { this.failed = error; this.render(); }
     }
-    this.timer = setTimeout(() => this.load(run), POLL_MS);
+    this.timer = setTimeout(() => this.load(run), this.market.poll);
   }
 
   /** The contracts whose candles are wanted: what the filters let through, most traded first. */
@@ -244,7 +296,7 @@ export class CryptoScreener {
   async loadDetails(run) {
     if (this.busy === run) return;
     this.busy = run;
-    const ex = EXCHANGES[this.state.src];
+    const ex = this.exchanges[this.src];
     const stale = (r) => { const c = this.candles.get(r.s); return !c || Date.now() - c.t > (c.failed ? 120000 : CANDLES_MS); };
     let slot = 0, misses = 0;
     const one = async () => {
@@ -279,8 +331,25 @@ export class CryptoScreener {
 
   /** Changing the exchange starts over with its contracts. */
   setSource(src) {
-    if (!EXCHANGES[src]) return;
-    Object.assign(this.state, { src, cat: '' });
+    if (!this.exchanges[src]) return;
+    this.src = src;
+    this.state.cat = '';
+    this.reset();
+  }
+
+  /** Futures or spot: each with its own exchange; the other filters stay. */
+  setMarket(market) {
+    if (!Object.hasOwn(MARKETS, market) || market === this.state.market) return;
+    this.state.market = market;
+    this.state.cat = '';
+    if (this.spot && ideaOf(this.state.idea).futures) this.state.idea = 'active';
+    this.sort = null;
+    this.limit = ROWS;
+    this.reset();
+    this.onMarket?.();
+  }
+
+  reset() {
     this.save();
     this.rows = [];
     this.selected = -1;
@@ -300,7 +369,13 @@ export class CryptoScreener {
     if (this.rows.length) this.loadDetails(this.run);
   }
 
+  marketSwitch() {
+    return `<span class="nw-seg" role="group" aria-label="Market">${Object.entries(MARKETS).map(([k, m]) => `<button data-market="${k}" class="${k === this.state.market ? 'on' : ''}" aria-pressed="${k === this.state.market}">${m.label}</button>`).join('')}</span>`;
+  }
+
   onClick(e) {
+    const market = e.target.closest('[data-market]');
+    if (market) { this.setMarket(market.dataset.market); return; }
     const src = e.target.closest('[data-src]');
     if (src) { this.setSource(src.dataset.src); return; }
     const idea = e.target.closest('[data-cidea]');
@@ -352,9 +427,10 @@ export class CryptoScreener {
     const options = (list, cur) => list.map(([v, l]) => `<option value="${esc(v)}"${String(cur) === String(v) ? ' selected' : ''}>${esc(l)}</option>`).join('');
     this.body.innerHTML = `
       <div class="sc-insights"></div>
-      <div class="sc-ideas" role="tablist">${FUTURES_IDEAS.map((x) => `<button data-cidea="${x.id}" title="${esc(x.hint)}">${esc(x.label)}</button>`).join('')}</div>
+      <div class="sc-ideas" role="tablist">${FUTURES_IDEAS.filter((x) => !this.spot || !x.futures).map((x) => `<button data-cidea="${x.id}" title="${esc(x.hint)}">${esc(x.label)}</button>`).join('')}</div>
       <div class="sc-filters">
-        <select class="select" data-cf="src" aria-label="Exchange">${options(Object.entries(EXCHANGES).map(([k, x]) => [k, x.name]), st.src)}</select>
+        ${this.marketSwitch()}
+        <select class="select" data-cf="src" aria-label="Exchange">${options(Object.entries(this.exchanges).map(([k, x]) => [k, x.name]), this.src)}</select>
         <select class="select" data-cf="vol" aria-label="24-hour volume">${options(VOLS, st.vol)}</select>
         <select class="select" data-cf="quote" aria-label="Quote currency">${options([['', 'USDT and USDC'], ['USDT', 'USDT'], ['USDC', 'USDC']], st.quote)}</select>
         ${cats.length ? `<select class="select" data-cf="cat" aria-label="Category">${options([['', 'All categories'], ...cats.map((c) => [c, c])], st.cat)}</select>` : ''}
@@ -363,7 +439,7 @@ export class CryptoScreener {
         <span class="spacer"></span>
         <span class="muted sc-updated"></span>
       </div>
-      <div class="sc-table-wrap" tabindex="0" aria-label="Crypto futures: use the arrow keys to flip through charts"></div>`;
+      <div class="sc-table-wrap" tabindex="0" aria-label="Crypto: use the arrow keys to flip through charts"></div>`;
     this.shell = true;
   }
 
@@ -385,10 +461,10 @@ export class CryptoScreener {
     const count = (id) => scope.filter(ideaOf(id).filter).length;
     const funded = scope.filter((r) => r.fund != null), avg = funded.length ? funded.reduce((x, r) => x + r.fund, 0) / funded.length : null;
     q('.sc-insights').innerHTML = `
-      <div class="sc-breadth" title="Contracts up and down over 24 hours"><span class="up">${t('sc.up', { n: up.toLocaleString(locale) })}</span>
+      <div class="sc-breadth" title="Up and down over 24 hours"><span class="up">${t('sc.up', { n: up.toLocaleString(locale) })}</span>
         <span class="sc-bar"><i style="width:${up + down ? Math.round((up / (up + down)) * 100) : 50}%"></i></span><span class="down">${t('sc.down', { n: down.toLocaleString(locale) })}</span></div>
       <span class="sc-stat">24h volume <b>${money(scope.reduce((x, r) => x + (r.v || 0), 0))}</b></span>
-      <span class="sc-stat" title="Average of the contracts listed; above zero, longs pay shorts">Avg funding <b class="${cls(avg)}">${pct(avg, 4)}</b></span>
+      ${this.spot ? '' : `<span class="sc-stat" title="Average of the contracts listed; above zero, longs pay shorts">Avg funding <b class="${cls(avg)}">${pct(avg, 4)}</b></span>`}
       <button class="sc-stat link" data-cidea="highs">7-day highs <b class="up">${count('highs')}</b></button>
       <button class="sc-stat link" data-cidea="lows">7-day lows <b class="down">${count('lows')}</b></button>
       <button class="sc-stat link" data-cidea="unusual">${t('sc.idea.unusual')} <b>${count('unusual')}</b></button>`;
@@ -402,9 +478,10 @@ export class CryptoScreener {
     q('.sc-updated').textContent = `${this.failed ? "Can't refresh right now · " : ''}${t('sc.updated', { time })}${done < want.length ? ` · reading charts ${done} of ${want.length}` : ''}`;
 
     const sort = this.sort || ideaOf(st.idea).sort, sortKey = sort[0] === 'h1Abs' ? 'h1' : sort[0], active = this.getActiveSymbol?.();
+    const columns = COLUMNS.filter(([k]) => !this.spot || (k !== 'oi' && k !== 'fund'));
     const cell = (r, k) => {
       switch (k) {
-        case 's': return `<td class="sc-sym" title="${esc(`${r.base} / ${r.quote} perpetual${r.cat ? ` · ${r.cat}` : ''}`)}"><b>${esc(r.base)}</b><span>${esc(r.quote)}${r.cat ? ` · ${esc(r.cat)}` : ''}</span></td>`;
+        case 's': return `<td class="sc-sym" title="${esc(`${r.base} / ${r.quote}${this.spot ? ' spot' : ' perpetual'}${r.cat ? ` · ${r.cat}` : ''}`)}"><b>${esc(r.base)}</b><span>${esc(r.quote)}${r.cat ? ` · ${esc(r.cat)}` : ''}</span></td>`;
         case 'p': return `<td>${price(r.p)}</td>`;
         case 'c': case 'h1': case 'h4': case 'd7': case 'e50': return `<td class="${cls(r[k])}">${pct(r[k])}</td>`;
         case 'v': case 'oi': return `<td>${money(r[k])}</td>`;
@@ -416,9 +493,9 @@ export class CryptoScreener {
     };
     const wrap = q('.sc-table-wrap'), scroll = top ? 0 : wrap.scrollTop;
     wrap.innerHTML = this.shown.length ? `<table class="sc-table">
-      <thead><tr>${COLUMNS.map(([k, label]) => `<th data-csort="${k}" class="${sortKey === k ? `sorted ${sort[1] > 0 ? 'asc' : 'desc'}` : ''}">${esc(label)}</th>`).join('')}</tr></thead>
-      <tbody>${this.shown.map((r, i) => `<tr data-crow="${i}" class="${r.s === active ? 'current ' : ''}${i === this.selected ? 'active' : ''}">${COLUMNS.map(([k]) => cell(r, k)).join('')}</tr>`).join('')}</tbody></table>`
-      : `<div class="st-empty"><b>No contracts match</b><span>${done < want.length ? 'Still reading charts: more may appear in a moment.' : 'Try another idea or a lower volume.'}</span></div>`;
+      <thead><tr>${columns.map(([k, label]) => `<th data-csort="${k}" class="${sortKey === k ? `sorted ${sort[1] > 0 ? 'asc' : 'desc'}` : ''}">${esc(label)}</th>`).join('')}</tr></thead>
+      <tbody>${this.shown.map((r, i) => `<tr data-crow="${i}" class="${r.s === active ? 'current ' : ''}${i === this.selected ? 'active' : ''}">${columns.map(([k]) => cell(r, k)).join('')}</tr>`).join('')}</tbody></table>`
+      : `<div class="st-empty"><b>Nothing matches</b><span>${done < want.length ? 'Still reading charts: more may appear in a moment.' : 'Try another idea or a lower volume.'}</span></div>`;
     wrap.scrollTop = scroll;
   }
 }

@@ -51,6 +51,7 @@ import { chosenZone, utcSuffix } from './time-display.js';
 import { tdCheckKey } from './twelvedata.js';
 import { checkForUpdate } from './update.js';
 import { SymbolDetails } from './details.js';
+import { BinanceAccountView } from './binance-account.js';
 import { initHistoryUI, openHistorySettings } from './history-ui.js';
 import { createMcpBridge, mcpEnabled, setMcpEnabled, mcpSetupText } from './mcp-bridge.js';
 import { Screener } from './screener.js';
@@ -1574,7 +1575,9 @@ const watchlistList = new QuoteList($('#wl-rows'), {
 });
 
 // The active chart's symbol in more detail, under the watchlist.
-const details = new SymbolDetails({ after: $('#wl-rows'), getView: () => activeView });
+const details = new SymbolDetails({ after: $('#wl-rows'), getView: () => activeView, onPick: (full) => activeView?.setSymbol(full), account: () => binanceAccount });
+// The user's own Binance trades and positions, once a key is connected (the desktop app's settings).
+const binanceAccount = new BinanceAccountView({ getViews: () => views, getView: () => activeView, onUpdate: () => details.paint() });
 
 function setWatchlist(list) {
   watchSymbols = cleanList(list) || [];

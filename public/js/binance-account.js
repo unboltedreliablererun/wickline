@@ -1,0 +1,259 @@
+// The user's Binance account in the app, read only and only in the desktop app: a section in the
+// settings to connect a key, their own trades and entry price on Binance charts, and their position
+// and recent trades in the details under the watchlist (details.js). desktop/binance.mjs holds the
+// key and talks to Binance; this page only ever gets the figures.
+
+import * as LWC from '../vendor/lightweight-charts.mjs';
+import { displayTicker, parseSymbol } from './datafeed.js';
+import { $, esc, store, fixed, formatNumber, smartDecimals } from './util.js';
+import { locale } from './i18n.js';
+import { askConfirm } from './confirm-dialog.js';
+
+const api = globalThis.window?.wicklineDesktop?.binance;
+const OVERVIEW_MS = 15000, TRADES_MS = 60000;
+const MAX_MARKS = 400;
+const isBinance = (s) => /^BINANCEF?:/.test(s || '');
+const ask = async (p) => { const r = await p; if (r?.error) throw Object.assign(new Error(r.error), { code: r.code }); return r.ok; };
+
+/** One mark per bar and side: [{ i, side, qty, price }] of trades inside the bars. barAt(t): a bar's index, or -1. */
+export function marksOf(trades, barAt) {
+  const by = new Map();
+  for (const tr of trades) {
+    const i = barAt(tr.t);
+    if (i < 0 || !(tr.qty > 0)) continue;
+    const k = `${i}|${tr.side}`, m = by.get(k) || { i, side: tr.side, qty: 0, cost: 0 };
+    m.qty += tr.qty;
+    m.cost += tr.qty * tr.price;
+    by.set(k, m);
+  }
+  return [...by.values()].map(({ i, side, qty, cost }) => ({ i, side, qty, price: cost / qty })).sort((a, b) => a.i - b.i).slice(-MAX_MARKS);
+}
+
+/** Fills of one order at the same moment and price side, shown as one line: newest first. */
+export function recentTrades(trades, max = 6) {
+  const out = [];
+  for (let k = trades.length - 1; k >= 0; k--) {
+    const tr = trades[k], last = out.at(-1);
+    if (last && last.side === tr.side && last.t - tr.t <= 1) {
+      last.cost += tr.price * tr.qty; last.qty += tr.qty; last.pnl += tr.pnl || 0;
+      continue;
+    }
+    if (out.length >= max) break;
+    out.push({ t: tr.t, side: tr.side, qty: tr.qty, cost: tr.price * tr.qty, pnl: tr.pnl || 0 });
+  }
+  return out.map(({ cost, ...x }) => ({ ...x, price: cost / x.qty }));
+}
+
+const qtyText = (v) => new Intl.NumberFormat(locale, { maximumSignificantDigits: 6 }).format(v);
+const money = (v) => (v == null ? '—' : `${v < 0 ? '−' : v > 0 ? '+' : ''}$${new Intl.NumberFormat(locale, { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(Math.abs(v))}`);
+const cls = (v) => (v > 0 ? 'up' : v < 0 ? 'down' : '');
+
+export class BinanceAccountView {
+  /** getViews: the charts; getView: the active one; onUpdate: the details have something new to show. */
+  constructor({ getViews, getView, onUpdate }) {
+    Object.assign(this, { getViews, getView, onUpdate });
+    this.on = !!api;
+    this.state = { charts: true, ...store.get('binanceView', {}) };
+    this.connected = false;
+    this.overview = null;
+    this.trades = new Map(); // symbol → { t, list } or { t, error }
+    this.drawn = new WeakMap(); // chart → what's on it
+    if (!this.on) return;
+    this.buildSettings();
+    this.refreshStatus();
+    setInterval(() => { if (!document.hidden) this.tick(); }, 1000);
+  }
+
+  // --- settings -------------------------------------------------------------------------------
+  buildSettings() {
+    const box = document.createElement('div');
+    box.id = 'set-binance';
+    box.className = 'set-history'; // the same spacing as the section above
+    box.innerHTML = `
+      <div class="set-sec">Binance account (read only)</div>
+      <p class="form-note">Shows your own trades, positions and balances. In Binance, open <b>API Management</b>, create a key and leave only <b>Enable Reading</b> ticked.
+        The app refuses a key that can trade or withdraw. Your key is encrypted on this computer and sent only to Binance.</p>
+      <label><span>API key</span><input id="set-bn-key" class="field" type="password" autocomplete="off" spellcheck="false"></label>
+      <label><span>Secret key</span><input id="set-bn-secret" class="field" type="password" autocomplete="off" spellcheck="false"></label>
+      <p class="form-note set-alpaca-row"><span id="set-bn-status" role="status"></span><span class="spacer"></span>
+        <button type="button" id="set-bn-remove" class="btn-ghost" hidden>Remove key</button><button type="button" id="set-bn-save" class="btn-ghost">Connect</button></p>
+      <label class="set-check"><input type="checkbox" id="set-bn-charts"><span>Show my trades and entry price on Binance charts</span></label>`;
+    $('#set-history').after(box);
+    const charts = $('#set-bn-charts');
+    charts.checked = this.state.charts;
+    charts.addEventListener('change', () => { this.state.charts = charts.checked; store.set('binanceView', this.state); this.drawAll(); });
+    $('#set-bn-save').addEventListener('click', () => this.connect());
+    for (const id of ['#set-bn-key', '#set-bn-secret']) {
+      $(id).addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); this.connect(); } });
+    }
+    $('#set-bn-remove').addEventListener('click', async () => {
+      if (!await askConfirm('Remove your Binance key from this computer? To switch the key off completely, also delete it in Binance.', { ok: 'Remove key' })) return;
+      try { this.setStatus(await ask(api.disconnect())); this.say('Key removed'); } catch (e) { this.say(e.message, 'down'); }
+    });
+  }
+
+  say(text, tone = '') {
+    const el = $('#set-bn-status');
+    el.textContent = text;
+    el.style.color = tone ? `var(--${tone})` : '';
+  }
+
+  async refreshStatus() {
+    try {
+      const s = await ask(api.status());
+      this.setStatus(s);
+      if (s.lost) this.say("The saved key can't be read on this computer or Windows account: enter it again", 'down');
+    } catch { /* the section stays as it is */ }
+  }
+
+  setStatus(s) {
+    this.connected = s.connected;
+    this.overview = null;
+    this.overviewAt = 0;
+    this.trades.clear();
+    $('#set-bn-remove').hidden = !s.connected;
+    $('#set-bn-save').textContent = s.connected ? 'Replace key' : 'Connect';
+    this.say(s.connected ? `Connected: ${s.key}${s.kept ? '' : ' (until the app closes: this computer has no safe place to keep it)'}` : '', s.connected ? 'up' : '');
+    this.drawAll();
+    this.onUpdate();
+    this.tick();
+  }
+
+  async connect() {
+    const key = $('#set-bn-key'), secret = $('#set-bn-secret'), btn = $('#set-bn-save');
+    if (btn.disabled) return;
+    if (!key.value.trim() || !secret.value.trim()) { this.say('Enter both the API key and the secret key', 'down'); return; }
+    btn.disabled = true;
+    this.say('Checking the key with Binance…');
+    try {
+      const s = await ask(api.connect({ key: key.value, secret: secret.value }));
+      this.setStatus(s);
+    } catch (e) {
+      this.say(e.message, 'down');
+    } finally {
+      key.value = ''; secret.value = ''; // never left in the page
+      btn.disabled = false;
+    }
+  }
+
+  // --- data -----------------------------------------------------------------------------------
+  tick() {
+    if (!this.connected) return;
+    const now = Date.now();
+    if (now - (this.overviewAt || 0) > OVERVIEW_MS) this.loadOverview();
+    for (const s of new Set(this.getViews().map((v) => v.state.symbol).filter(isBinance))) {
+      const have = this.trades.get(s);
+      if (!have || (!have.busy && now - have.t > TRADES_MS)) this.loadTrades(s);
+    }
+    this.drawAll();
+  }
+
+  async loadOverview() {
+    this.overviewAt = Date.now();
+    const before = this.positionKey();
+    try { this.overview = await ask(api.overview()); this.error = null; } catch (e) { if (e.code === 'none') return; this.error = e.message; }
+    if (!this.connected) { this.overview = null; return; }
+    // A position that changed means new trades: they're read now, not at the next minute.
+    if (before !== null && before !== this.positionKey()) for (const have of this.trades.values()) if (!have.busy) have.t = 0;
+    this.onUpdate();
+  }
+
+  positionKey() { return this.overview?.futures?.positions ? JSON.stringify(this.overview.futures.positions.map((p) => [p.symbol, p.side, p.qty])) : null; }
+
+  async loadTrades(symbol) {
+    const have = this.trades.get(symbol) || { t: 0, list: [] };
+    have.busy = true;
+    have.t = Date.now();
+    this.trades.set(symbol, have);
+    try { have.list = await ask(api.trades(symbol)); have.error = null; have.ready = true; } catch (e) { have.error = e.message; }
+    have.busy = false;
+    if (this.trades.get(symbol) !== have) return; // the key changed meanwhile
+    this.drawAll();
+    this.onUpdate();
+  }
+
+  // --- charts ---------------------------------------------------------------------------------
+  drawAll() { for (const v of this.getViews()) { try { this.draw(v); } catch { /* a chart being rebuilt: the next second */ } } }
+
+  draw(v) {
+    let d = this.drawn.get(v);
+    const symbol = v.state.symbol, on = this.connected && this.state.charts && isBinance(symbol) && !!v.main && v.bars.length > 0 && !v.rebuilding;
+    if (d && (!on || d.main !== v.main)) { // the chart's series was rebuilt, or there's nothing to show any more
+      try { d.marks.detach(); } catch { /* gone with the series */ }
+      for (const l of d.lines) { try { d.main.removePriceLine(l); } catch { /* same */ } }
+      this.drawn.delete(v);
+      d = null;
+    }
+    if (!on) return;
+    if (!d) { d = { main: v.main, marks: LWC.createSeriesMarkers(v.main, []), lines: [], sig: '', lineSig: '' }; this.drawn.set(v, d); }
+    const list = this.trades.get(symbol)?.list || [], bars = v.bars, tz = v.meta.tzOffset || 0, last = bars.at(-1);
+    const sig = [symbol, v.state.tf, list.length, list.at(-1)?.id, bars.length, bars[0].time, last.time, tz].join('|');
+    if (sig !== d.sig) {
+      d.sig = sig;
+      // Not past the last bar: a replay must not show what came after it.
+      const end = last.time + (v.tf?.sec || 60);
+      d.marks.setMarkers(marksOf(list, (time) => (time + tz >= end ? -1 : v.indexAtOrBefore(time + tz))).map((m) => {
+        const buy = m.side === 'buy';
+        return { time: bars[m.i].time, position: buy ? 'belowBar' : 'aboveBar', shape: buy ? 'arrowUp' : 'arrowDown', color: buy ? '#26C6DA' : '#FFA726', text: `${buy ? 'Bought' : 'Sold'} ${qtyText(m.qty)}` };
+      }));
+    }
+    const mine = v.replay ? [] : this.positions(symbol);
+    const lineSig = mine.map((p) => [p.side, p.qty, p.entry].join()).join('|');
+    if (lineSig !== d.lineSig) {
+      d.lineSig = lineSig;
+      for (const l of d.lines) v.main.removePriceLine(l);
+      d.lines = mine.filter((p) => p.entry > 0).map((p) => v.main.createPriceLine({
+        price: p.entry, color: p.side === 'long' ? '#26C6DA' : '#FFA726', lineWidth: 1, lineStyle: LWC.LineStyle.LargeDashed, axisLabelVisible: true, title: `My ${p.side} ${qtyText(p.qty)}`,
+      }));
+    }
+  }
+
+  positions(symbol) { return (this.overview?.futures?.positions || []).filter((p) => p.symbol === symbol); }
+
+  // --- the details under the watchlist ------------------------------------------------------------
+  /** HTML for the symbol's part of the account, and a line for each other open position. */
+  html(symbol, price) {
+    if (!this.on || !this.connected) return '';
+    const o = this.overview, f = o?.futures;
+    if (!o) return `<h4>My Binance account</h4><div class="sd-stat"><span>${esc(this.error || 'Reading your account…')}</span></div>`;
+    const row = (label, value, c = '') => `<div class="sd-stat"><span>${label}</span><b class="${c}">${value}</b></div>`;
+    const px = (v) => (v == null ? '—' : formatNumber(v, smartDecimals(v)));
+    // Profit moves with the chart's price between two readings of the account.
+    const pnlOf = (p) => (p.symbol === symbol && price > 0 ? (p.side === 'long' ? price - p.entry : p.entry - price) * p.qty : p.pnl);
+    const parts = [];
+    if (this.error) parts.push(`<div class="sd-stat"><span>Can't refresh: ${esc(this.error)}</span></div>`);
+    if (symbol.startsWith('BINANCEF:')) {
+      const mine = this.positions(symbol);
+      if (f.error) parts.push(`<div class="sd-stat"><span>Futures: ${esc(f.error)}</span></div>`);
+      else if (!mine.length) parts.push(row('Position', 'None'));
+      for (const p of mine) {
+        const pnl = pnlOf(p);
+        parts.push(row('Position', `${p.side === 'long' ? 'Long' : 'Short'} ${qtyText(p.qty)}`, p.side === 'long' ? 'up' : 'down') + row('Entry price', px(p.entry))
+          + row('Profit / loss', `${money(pnl)} (${fixed(p.entry > 0 ? (pnl / (p.entry * p.qty)) * 100 : 0, 2)}%)`, cls(pnl)) + (p.liq ? row('Liquidation price', px(p.liq)) : ''));
+      }
+    } else if (symbol.startsWith('BINANCE:')) {
+      const { ticker } = parseSymbol(symbol), base = /^(.+?)(USDT|USDC|FDUSD|BTC|ETH|BNB|EUR|TRY)$/.exec(ticker);
+      if (o.spot.error) parts.push(`<div class="sd-stat"><span>Spot: ${esc(o.spot.error)}</span></div>`);
+      else if (base) {
+        const have = o.spot.balances.find((b) => b.asset === base[1])?.qty || 0;
+        parts.push(row(`${esc(base[1])} held`, qtyText(have)));
+        if (have && price > 0) parts.push(row('Worth now', `${formatNumber(have * price, 2)} ${esc(base[2])}`));
+      }
+    }
+    if (isBinance(symbol)) {
+      const tr = this.trades.get(symbol), list = recentTrades(tr?.list || []);
+      const when = (s) => new Date(s * 1000).toLocaleString(locale, { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
+      parts.push(`<div class="sd-stat" style="margin-top:6px"><span>My recent trades</span></div>`, list.map((x) => `<div class="sd-stat"><span>${esc(when(x.t))}</span><b class="${x.side === 'buy' ? 'up' : 'down'}">${x.side === 'buy' ? 'Buy' : 'Sell'} ${qtyText(x.qty)} @ ${px(x.price)}</b></div>${x.pnl ? `<div class="sd-stat"><span></span><b class="${cls(x.pnl)}">${money(x.pnl)}</b></div>` : ''}`).join('')
+        || `<div class="sd-stat"><span>${tr?.error ? esc(tr.error) : tr?.ready ? (symbol.startsWith('BINANCEF:') ? 'None in the last 90 days' : 'None') : 'Loading…'}</span></div>`);
+    }
+    if (f && !f.error) {
+      const others = f.positions.filter((p) => p.symbol !== symbol);
+      if (others.length) {
+        parts.push(`<div class="sd-stat" style="margin-top:6px"><span>${isBinance(symbol) ? 'Other open positions' : 'Open positions'}</span></div>`,
+          others.map((p) => `<button class="sd-stat sd-pos" data-acc-sym="${esc(p.symbol)}" title="Open the chart"><span>${esc(displayTicker(p.symbol))} · ${p.side} ${qtyText(p.qty)}</span><b class="${cls(p.pnl)}">${money(p.pnl)}</b></button>`).join(''));
+      }
+      parts.push(row('Futures wallet', f.wallet == null ? '—' : `$${formatNumber(f.wallet, 2)}`));
+    }
+    return `<h4>My Binance account</h4>${parts.join('')}`;
+  }
+}

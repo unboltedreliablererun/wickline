@@ -155,6 +155,7 @@ export const EXCLUDED = Object.freeze({
   'wickline.paperQty': 'last paper trading quantities',
   'wickline.sideTab': 'last open side panel tab',
   'wickline.details': 'symbol details under the watchlist: height and whether it is open',
+  'wickline.binanceView': 'whether the Binance account\'s trades show on charts',
   'wickline.marketGroup': 'last open market group',
   'wickline.editorScript': 'last script open in the editor',
   'wickline.editorLang': 'language new scripts start in (Pine Script or JavaScript)',
@@ -177,6 +178,7 @@ export const EXCLUDED = Object.freeze({
   'file:history/settings.json': 'Alpaca API key and secret, history size limit',
   'file:history/jobs.json': 'download jobs on this computer',
   'file:cryptocap.json': 'downloaded market cap data',
+  'file:binance-account.json': 'Binance API key and secret (encrypted, for this computer only)',
   'file:proxy.json': 'proxy settings of this network',
   'file:window-state.json': 'window size and position on this screen',
 });

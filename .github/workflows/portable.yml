@@ -1,0 +1,46 @@
+# Builds one file, the portable Windows app, and publishes it as a release of this repo.
+# To use it: Actions > Portable Windows app > Run workflow, and type a new version (1.0.0, 1.0.1…).
+name: Portable Windows app
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Version (higher than the last one), such as 1.0.0'
+        required: true
+        default: '1.0.0'
+
+permissions:
+  contents: write
+
+jobs:
+  portable:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
+    env:
+      VERSION: ${{ inputs.version }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check the version
+        run: |
+          if ! [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::Write the version as three numbers, such as 1.0.0"; exit 1
+          fi
+          if gh release view "v$VERSION" >/dev/null 2>&1; then
+            echo "::error::Version $VERSION is already released: use a higher one"; exit 1
+          fi
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm ci
+      # Only Chromium's English language files are packed, which makes the download smaller.
+      # The app's own languages are all still there.
+      - name: Build the portable app
+        run: npx electron-builder --win portable --x64 --publish never -c.extraMetadata.version="$VERSION" -c.electronLanguages=en-US
+      - name: Publish the release
+        run: |
+          gh release create "v$VERSION" dist/*Portable*.exe --target "$GITHUB_SHA" --title "Wickline $VERSION" \
+            --notes "Portable app for Windows: download the .exe and run it, nothing to install. Based on Wickline (MIT License)."

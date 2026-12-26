@@ -50,6 +50,7 @@ import { futureBarsSetting } from './future-times.js';
 import { chosenZone, utcSuffix } from './time-display.js';
 import { tdCheckKey } from './twelvedata.js';
 import { checkForUpdate } from './update.js';
+import { SymbolDetails } from './details.js';
 import { initHistoryUI, openHistorySettings } from './history-ui.js';
 import { createMcpBridge, mcpEnabled, setMcpEnabled, mcpSetupText } from './mcp-bridge.js';
 import { Screener } from './screener.js';
@@ -237,7 +238,7 @@ function createView(state) {
     onActivate: (x) => setActive(x),
     onChange: (x) => {
       saveWorkspace();
-      if (x === activeView) { syncHeader(); syncTitle(); watchlistList.setActive(x.state.symbol); marketsList.setActive(x.state.symbol); tester.render(); newsPanel.syncSymbol(); optionsPanel.syncSymbol(); }
+      if (x === activeView) { syncHeader(); syncTitle(); watchlistList.setActive(x.state.symbol); details.sync(); marketsList.setActive(x.state.symbol); tester.render(); newsPanel.syncSymbol(); optionsPanel.syncSymbol(); }
       trading.onViewChange(x);
     },
     onStrategy: (x, entry) => tester.onResult(x, entry),
@@ -412,6 +413,7 @@ function setActive(v, force = false) {
   syncStatus();
   syncTitle();
   watchlistList.setActive(v.state.symbol);
+  details.sync();
   marketsList.setActive(v.state.symbol);
   setToolUI(v.drawings.tool);
   tester.setView(v);
@@ -1571,6 +1573,9 @@ const watchlistList = new QuoteList($('#wl-rows'), {
   useCredits: true,
 });
 
+// The active chart's symbol in more detail, under the watchlist.
+const details = new SymbolDetails({ after: $('#wl-rows'), getView: () => activeView });
+
 function setWatchlist(list) {
   watchSymbols = cleanList(list) || [];
   watchLists = updateList(watchLists, activeListId, { list: watchSymbols });
@@ -1686,6 +1691,7 @@ function showTab(tab) {
   store.set('sideTab', tab);
   document.querySelectorAll('.side-tabs [data-tab]').forEach((b) => b.classList.toggle('on', b.dataset.tab === tab));
   document.querySelectorAll('.side-panel').forEach((p) => { p.hidden = p.dataset.panel !== tab; });
+  details.setVisible(tab === 'watchlist');
   if (tab === 'markets') {
     if (marketsLoaded !== mkSelect.value) loadMarketGroup();
     else marketsList.resume();

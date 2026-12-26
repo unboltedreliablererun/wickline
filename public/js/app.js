@@ -259,6 +259,7 @@ function createView(state) {
     onCrosshair: syncCrosshair,
     onSymbol: (x, full) => chartChanged('symbol', x, full),
     onTimeframe: (x, tf) => chartChanged('interval', x, tf),
+    onScale: (x) => { if (x === activeView) syncHeader(); }, // auto-scale went on or off: the Auto button
     onScaleMenu: (x, px, py) => { setActive(x); scaleMenu.openAt(px, py); },
     onToolChange: (x, tool) => { if (x === activeView) setToolUI(tool); },
     onPriceOnlyTool: (x, tool) => toast(t('draw.priceOnly', { tool: TOOLS[tool].label })),
@@ -635,7 +636,7 @@ function syncHeader() {
   // regardless of the stored choice (see ChartView.scaleModeApplied).
   const mode = v.scaleModeApplied ? v.scaleModeApplied() : (v.state.scaleMode || 'normal');
   for (const b of $('#scale-seg').querySelectorAll('[data-scale]')) {
-    const on = b.dataset.scale === (mode === 'normal' ? 'auto' : mode);
+    const on = b.dataset.scale === (mode !== 'normal' ? mode : v.isAutoScaled?.() === false ? '' : 'auto'); // a dragged scale isn't auto until Auto is pressed
     b.classList.toggle('on', on);
     b.setAttribute('aria-pressed', String(on));
   }

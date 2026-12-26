@@ -1,0 +1,377 @@
+// Wickline Lite: the same app in a small Windows program. Instead of packing a whole browser like the
+// full app (Electron), it shows the page in WebView2, the browser engine that is part of Windows.
+// One .exe: on its first start it unpacks Node (for the built-in server) and the app into the
+// "Wickline-Lite-data" folder next to itself, where its charts and settings are kept too.
+//
+// Built by .github/workflows/portable.yml with the C# compiler that comes with Windows, so this file
+// keeps to C# 5. Test run: Wickline-Lite.exe --smoke result.txt picture.png
+
+using System;
+using System.Diagnostics;
+using System.Drawing;
+using System.IO;
+using System.IO.Compression;
+using System.Linq;
+using System.Reflection;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
+using System.Text;
+using System.Threading;
+using System.Threading.Tasks;
+using System.Windows.Forms;
+using Microsoft.Web.WebView2.Core;
+using Microsoft.Web.WebView2.WinForms;
+
+[assembly: AssemblyTitle("Wickline Lite")]
+[assembly: AssemblyProduct("Wickline Lite")]
+[assembly: AssemblyCopyright("Wickline contributors, MIT License")]
+
+static class Program
+{
+    public const string Name = "Wickline Lite";
+    public static string[] Smoke; // { result file, picture file } on a test run
+
+    [DllImport("user32.dll")] static extern bool SetProcessDpiAwarenessContext(IntPtr value);
+    [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr window);
+    [DllImport("user32.dll")] static extern bool ShowWindow(IntPtr window, int command);
+
+    [STAThread]
+    static int Main(string[] args)
+    {
+        try { SetProcessDpiAwarenessContext(new IntPtr(-4)); } catch { } // sharp text on every monitor
+        if (args.Length == 3 && args[0] == "--smoke") Smoke = new[] { args[1], args[2] };
+        Files.Init();
+        AppDomain.CurrentDomain.AssemblyResolve += Files.Resolve;
+        // One copy per data folder: a second one would get another address, and with it empty settings.
+        bool first;
+        using (new Mutex(true, "Local\\WicklineLite-" + Files.Data.ToLowerInvariant().Aggregate(17L, (h, c) => h * 31 + c).ToString("x"), out first))
+        {
+            if (!first) { ShowOther(); return 0; }
+            Application.EnableVisualStyles();
+            Application.SetCompatibleTextRenderingDefault(false);
+            Application.Run(new MainWindow());
+        }
+        return Environment.ExitCode;
+    }
+
+    static void ShowOther()
+    {
+        var me = Process.GetCurrentProcess();
+        foreach (var p in Process.GetProcessesByName(me.ProcessName))
+        {
+            if (p.Id == me.Id || p.MainWindowHandle == IntPtr.Zero) continue;
+            ShowWindow(p.MainWindowHandle, 9); // restore
+            SetForegroundWindow(p.MainWindowHandle);
+            return;
+        }
+    }
+}
+
+/// <summary>The data folder, and the app's files unpacked into it.</summary>
+static class Files
+{
+    public static string Data, App;
+
+    public static void Init()
+    {
+        var beside = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "Wickline-Lite-data");
+        Data = CanWrite(beside) ? beside : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Wickline-Lite");
+        Directory.CreateDirectory(Data);
+        App = Path.Combine(Data, "app", Version());
+    }
+
+    static bool CanWrite(string dir)
+    {
+        try
+        {
+            Directory.CreateDirectory(dir);
+            var probe = Path.Combine(dir, ".write-test");
+            File.WriteAllText(probe, "");
+            File.Delete(probe);
+            return true;
+        }
+        catch { return false; }
+    }
+
+    /// <summary>The version and the payload's size: a rebuilt .exe never runs an older one's files.</summary>
+    static string Version()
+    {
+        var a = (AssemblyInformationalVersionAttribute)Attribute.GetCustomAttribute(Assembly.GetExecutingAssembly(), typeof(AssemblyInformationalVersionAttribute));
+        using (var s = Payload()) return (a == null ? "dev" : a.InformationalVersion) + "-" + s.Length;
+    }
+
+    static Stream Payload() { return Assembly.GetExecutingAssembly().GetManifestResourceStream("payload.zip"); }
+
+    /// <summary>Unpacks the app unless this version already is. Only a finished copy gets the final name.</summary>
+    public static void Unpack()
+    {
+        var root = Path.GetDirectoryName(App);
+        if (!Directory.Exists(App))
+        {
+            var partial = App + ".partial";
+            if (Directory.Exists(partial)) Directory.Delete(partial, true);
+            Directory.CreateDirectory(partial);
+            using (var s = Payload())
+            using (var zip = new ZipArchive(s, ZipArchiveMode.Read)) zip.ExtractToDirectory(partial);
+            for (var k = 0; ; k++) // a virus scanner may hold a new file for a moment
+            {
+                try { Directory.Move(partial, App); break; }
+                catch (IOException) { if (k == 20) throw; Thread.Sleep(250); }
+                catch (UnauthorizedAccessException) { if (k == 20) throw; Thread.Sleep(250); }
+            }
+        }
+        foreach (var old in Directory.GetDirectories(root))
+        {
+            if (string.Equals(old, App, StringComparison.OrdinalIgnoreCase)) continue;
+            try { Directory.Delete(old, true); } catch { } // the next start tries again
+        }
+    }
+
+    /// <summary>The WebView2 libraries are among the unpacked files.</summary>
+    public static Assembly Resolve(object sender, ResolveEventArgs e)
+    {
+        var name = new AssemblyName(e.Name).Name;
+        if (!name.StartsWith("Microsoft.Web.WebView2.", StringComparison.Ordinal)) return null;
+        var file = Path.Combine(App, name + ".dll");
+        return File.Exists(file) ? Assembly.LoadFrom(file) : null;
+    }
+}
+
+/// <summary>The built-in server: desktop/lite.mjs, run by the Node that came along.</summary>
+sealed class Server : IDisposable
+{
+    readonly Process process = new Process();
+    readonly StringBuilder errors = new StringBuilder();
+    bool stopping;
+    public event Action Died;
+    public string Origin;
+
+    public async Task Start()
+    {
+        var node = Path.Combine(Files.App, "node.exe");
+        process.StartInfo = new ProcessStartInfo
+        {
+            FileName = node,
+            Arguments = "\"" + Path.Combine(Files.App, "app", "desktop", "lite.mjs") + "\" \"" + Path.Combine(Files.Data, "history") + "\"",
+            WorkingDirectory = Path.Combine(Files.App, "app"),
+            UseShellExecute = false, CreateNoWindow = true,
+            RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true,
+        };
+        process.StartInfo.EnvironmentVariables.Remove("NODE_OPTIONS");
+        process.EnableRaisingEvents = true;
+        var ready = new TaskCompletionSource<int>();
+        process.OutputDataReceived += (s, e) =>
+        {
+            int port;
+            if (e.Data != null && e.Data.StartsWith("WICKLINE ", StringComparison.Ordinal) && int.TryParse(e.Data.Substring(9), out port)) ready.TrySetResult(port);
+        };
+        process.ErrorDataReceived += (s, e) => { if (e.Data != null) lock (errors) if (errors.Length < 4000) errors.AppendLine(e.Data); };
+        process.Exited += (s, e) =>
+        {
+            string text;
+            lock (errors) text = errors.ToString();
+            if (!ready.TrySetException(new Exception("The app's data server stopped.\n\n" + text)) && !stopping && Died != null) Died();
+        };
+        process.Start();
+        process.BeginOutputReadLine();
+        process.BeginErrorReadLine();
+        if (await Task.WhenAny(ready.Task, Task.Delay(60000)) != ready.Task) throw new Exception("The app's data server didn't start.");
+        Origin = "http://127.0.0.1:" + await ready.Task;
+    }
+
+    public void Dispose()
+    {
+        stopping = true;
+        try
+        {
+            if (process.HasExited) return;
+            process.StandardInput.Close(); // it stops by itself, also when this program ends unexpectedly
+            if (!process.WaitForExit(2000)) process.Kill();
+        }
+        catch { }
+    }
+}
+
+sealed class MainWindow : Form
+{
+    readonly Server server = new Server();
+    readonly Label note = new Label { Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleCenter, ForeColor = Color.FromArgb(141, 137, 139), Text = "Starting Wickline…" };
+
+    [DllImport("dwmapi.dll")] static extern int DwmSetWindowAttribute(IntPtr window, int attribute, ref int value, int size);
+
+    static string BoundsFile { get { return Path.Combine(Files.Data, "window.txt"); } }
+
+    public MainWindow()
+    {
+        Style(this);
+        MinimumSize = new Size(820, 560);
+        note.Font = new Font("Segoe UI", 11);
+        Controls.Add(note);
+        RestoreBounds_();
+        Shown += async (s, e) => await Open();
+        FormClosing += (s, e) => SaveBounds();
+        FormClosed += (s, e) => server.Dispose();
+        server.Died += () => { try { BeginInvoke((Action)(() => Fail(new Exception("The app's data server stopped. Close Wickline Lite and open it again.")))); } catch { } };
+    }
+
+    public static void Style(Form f)
+    {
+        f.Text = Program.Name;
+        f.BackColor = Color.FromArgb(15, 15, 17);
+        f.Size = new Size(1440, 900);
+        f.StartPosition = FormStartPosition.CenterScreen;
+        try { f.Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); } catch { }
+        f.HandleCreated += (s, e) => { try { var on = 1; DwmSetWindowAttribute(f.Handle, 20, ref on, 4); } catch { } }; // dark title bar
+    }
+
+    async Task Open()
+    {
+        try
+        {
+            await Task.Run((Action)Files.Unpack);
+            await server.Start();
+            await ShowPage();
+            Controls.Remove(note);
+        }
+        catch (Exception e) { Fail(e); }
+    }
+
+    // A method of its own: the WebView2 libraries can load only after Unpack().
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    Task ShowPage() { return Page.Open(this, server.Origin); }
+
+    void Fail(Exception e)
+    {
+        if (e is AggregateException && e.InnerException != null) e = e.InnerException;
+        if (Program.Smoke != null)
+        {
+            File.WriteAllText(Program.Smoke[0], "FAILED " + e);
+            Environment.ExitCode = 1;
+            Close();
+            return;
+        }
+        if (e.GetType().Name == "WebView2RuntimeNotFoundException")
+        {
+            var ask = MessageBox.Show(this, "Wickline Lite needs Microsoft Edge WebView2, a free part of Windows that is missing on this PC.\n\nOpen Microsoft's download page?", Program.Name, MessageBoxButtons.YesNo, MessageBoxIcon.Information);
+            if (ask == DialogResult.Yes) Process.Start(new ProcessStartInfo("https://developer.microsoft.com/microsoft-edge/webview2/") { UseShellExecute = true });
+        }
+        else MessageBox.Show(this, e.Message, Program.Name, MessageBoxButtons.OK, MessageBoxIcon.Error);
+        Close();
+    }
+
+    void RestoreBounds_()
+    {
+        try
+        {
+            var v = File.ReadAllText(BoundsFile).Split(' ').Select(int.Parse).ToArray();
+            var r = new Rectangle(v[0], v[1], v[2], v[3]);
+            if (!Screen.AllScreens.Any(x => x.WorkingArea.IntersectsWith(r))) return; // that monitor is gone
+            StartPosition = FormStartPosition.Manual;
+            Bounds = r;
+            if (v[4] == 1) WindowState = FormWindowState.Maximized;
+        }
+        catch { } // the first start
+    }
+
+    void SaveBounds()
+    {
+        try
+        {
+            var r = WindowState == FormWindowState.Normal ? Bounds : RestoreBounds;
+            File.WriteAllText(BoundsFile, string.Join(" ", r.X, r.Y, r.Width, r.Height, WindowState == FormWindowState.Maximized ? 1 : 0));
+        }
+        catch { }
+    }
+}
+
+/// <summary>A window's page. Everything that needs the WebView2 libraries is in here.</summary>
+static class Page
+{
+    static CoreWebView2Environment environment;
+    static string origin;
+
+    public static async Task Open(Form window, string address)
+    {
+        origin = address;
+        CoreWebView2Environment.SetLoaderDllFolderPath(Files.App);
+        environment = await CoreWebView2Environment.CreateAsync(null, Path.Combine(Files.Data, "webview"), null);
+        var core = await Add(window);
+        if (Program.Smoke != null) core.NavigationCompleted += async (s, e) => await RunSmoke(window, core, e.IsSuccess);
+        core.Navigate(origin + "/");
+    }
+
+    static async Task<CoreWebView2> Add(Form window)
+    {
+        var view = new WebView2 { Dock = DockStyle.Fill, DefaultBackgroundColor = window.BackColor };
+        window.Controls.Add(view);
+        view.BringToFront();
+        await view.EnsureCoreWebView2Async(environment);
+        var core = view.CoreWebView2;
+        var settings = core.Settings;
+        settings.IsStatusBarEnabled = false;
+        settings.IsPasswordAutosaveEnabled = false;
+        settings.IsGeneralAutofillEnabled = false;
+        // The page shows a desktop app's settings (such as the update notice) when it sees this name.
+        settings.UserAgent += " WicklineLite (like Electron)";
+        core.DocumentTitleChanged += (s, e) => window.Text = string.IsNullOrEmpty(core.DocumentTitle) ? Program.Name : core.DocumentTitle;
+        core.WindowCloseRequested += (s, e) => window.Close();
+        core.PermissionRequested += (s, e) =>
+        {
+            // Alert notifications, on the app's own page. Camera, microphone, location and the rest: no.
+            e.State = IsApp(e.Uri) && e.PermissionKind == CoreWebView2PermissionKind.Notifications ? CoreWebView2PermissionState.Allow : CoreWebView2PermissionState.Deny;
+        };
+        core.NavigationStarting += (s, e) => { if (!IsApp(e.Uri) && !e.Uri.StartsWith("about:blank", StringComparison.Ordinal)) { e.Cancel = true; OpenOutside(e.Uri); } };
+        core.NewWindowRequested += async (s, e) =>
+        {
+            e.Handled = true;
+            if (!IsApp(e.Uri)) { OpenOutside(e.Uri); return; }
+            var wait = e.GetDeferral(); // a chart in a window of its own
+            try
+            {
+                var popup = new Form();
+                MainWindow.Style(popup);
+                popup.Size = new Size(1100, 720);
+                popup.Show();
+                e.NewWindow = await Add(popup);
+            }
+            finally { wait.Complete(); }
+        };
+        core.ProcessFailed += (s, e) => { if (e.ProcessFailedKind == CoreWebView2ProcessFailedKind.RenderProcessExited) core.Reload(); };
+        return core;
+    }
+
+    static bool IsApp(string url)
+    {
+        Uri u;
+        if (url.StartsWith("blob:" + origin + "/", StringComparison.Ordinal)) return true; // files the page saves (setups, pictures)
+        return Uri.TryCreate(url, UriKind.Absolute, out u) && u.GetLeftPart(UriPartial.Authority) == origin;
+    }
+
+    /// <summary>Links go to the user's own browser, and only web addresses do.</summary>
+    static void OpenOutside(string url)
+    {
+        Uri u;
+        if (!Uri.TryCreate(url, UriKind.Absolute, out u) || (u.Scheme != "http" && u.Scheme != "https")) return;
+        try { Process.Start(new ProcessStartInfo(u.AbsoluteUri) { UseShellExecute = true }); } catch { }
+    }
+
+    static bool smokeRan;
+    static async Task RunSmoke(Form window, CoreWebView2 core, bool loaded)
+    {
+        if (smokeRan) return;
+        smokeRan = true;
+        var result = "FAILED";
+        try
+        {
+            await Task.Delay(12000);
+            var info = await core.ExecuteScriptAsync("JSON.stringify({ title: document.title, mode: document.body.dataset.mode, chart: !!document.querySelector('.cell canvas'), pine: !!document.querySelector('#ed-lang'), details: !!document.querySelector('.sd'), secure: isSecureContext })");
+            using (var f = File.Create(Program.Smoke[1])) await core.CapturePreviewAsync(CoreWebView2CapturePreviewImageFormat.Png, f);
+            var good = loaded && info.Contains("Wickline") && info.Contains("\\\"mode\\\":\\\"server\\\"") && info.Contains("\\\"chart\\\":true") && info.Contains("\\\"pine\\\":true") && info.Contains("\\\"details\\\":true");
+            result = (good ? "OK " : "FAILED ") + info;
+            if (good) Environment.ExitCode = 0; else Environment.ExitCode = 1;
+        }
+        catch (Exception e) { result = "FAILED " + e; Environment.ExitCode = 1; }
+        File.WriteAllText(Program.Smoke[0], result);
+        window.Close();
+    }
+}

@@ -1,5 +1,10 @@
-# Builds one file, the portable Windows app, and publishes it as a release of this repo.
+# Builds two portable Windows apps and publishes them as a release of this repo:
+#   Wickline-for-Windows-Portable-x.y.z.exe  the full app, with its own copy of Chromium (Electron)
+#   Wickline-Lite-x.y.z.exe                  the same app in WebView2, the browser engine in Windows (desktop/lite.cs)
 # To use it: Actions > Portable Windows app > Run workflow, and type a new version (1.0.0, 1.0.1…).
+#
+# The Lite app is started here once before it's released. If it can't be built or doesn't open,
+# the release has the full app only, and this run shows a warning.
 name: Portable Windows app
 
 on:
@@ -22,6 +27,7 @@ jobs:
     env:
       VERSION: ${{ inputs.version }}
       GH_TOKEN: ${{ github.token }}
+      WEBVIEW2_SDK: '1.0.2903.40'
     steps:
       - uses: actions/checkout@v4
       - name: Check the version
@@ -35,12 +41,91 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
+
+      - name: Build the Lite app
+        id: lite
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $work = Join-Path $env:RUNNER_TEMP 'lite'
+          $pay = Join-Path $work 'payload'
+          New-Item -ItemType Directory -Force "$pay/app/desktop", 'dist' | Out-Null
+
+          # Microsoft's WebView2 libraries for .NET, from NuGet.
+          Invoke-WebRequest "https://www.nuget.org/api/v2/package/Microsoft.Web.WebView2/$env:WEBVIEW2_SDK" -OutFile "$work/webview2.zip"
+          Expand-Archive "$work/webview2.zip" "$work/webview2"
+          $net = Get-ChildItem "$work/webview2/lib" -Directory -Filter 'net4*' | Select-Object -First 1
+          Copy-Item "$($net.FullName)/Microsoft.Web.WebView2.Core.dll", "$($net.FullName)/Microsoft.Web.WebView2.WinForms.dll", "$work/webview2/runtimes/win-x64/native/WebView2Loader.dll" $pay
+          Copy-Item "$work/webview2/LICENSE.txt" "$pay/WebView2-LICENSE.txt"
+
+          # Node runs the app's built-in server (stocks, news, downloaded history).
+          $node = Split-Path (Get-Command node).Source
+          Copy-Item "$node/node.exe" $pay
+          Copy-Item "$node/LICENSE" "$pay/Node-LICENSE.txt"
+
+          Copy-Item server.mjs, mcp.mjs, LICENSE "$pay/app"
+          Copy-Item lib, community, public "$pay/app" -Recurse
+          Copy-Item desktop/lite.mjs "$pay/app/desktop"
+          $package = Get-Content package.json -Raw | ConvertFrom-Json
+          $package.version = $env:VERSION
+          $package | ConvertTo-Json -Depth 20 | Set-Content "$pay/app/package.json"
+          Push-Location $pay
+          7z a -tzip -mx=9 "$work/payload.zip" . | Out-Null
+          Pop-Location
+
+          # The C# compiler that is part of Windows' .NET Framework 4.8.
+          Set-Content "$work/version.cs" "[assembly: System.Reflection.AssemblyInformationalVersion(`"$env:VERSION`")] [assembly: System.Reflection.AssemblyVersion(`"$env:VERSION`")]"
+          & "$env:windir/Microsoft.NET/Framework64/v4.0.30319/csc.exe" /nologo /codepage:65001 /target:winexe /platform:x64 /optimize+ `
+            /win32icon:desktop\lite.ico "/resource:$work\payload.zip,payload.zip" "/out:dist\Wickline-Lite-$env:VERSION.exe" `
+            /r:System.Drawing.dll /r:System.Windows.Forms.dll /r:System.IO.Compression.dll /r:System.IO.Compression.FileSystem.dll `
+            "/r:$pay\Microsoft.Web.WebView2.Core.dll" "/r:$pay\Microsoft.Web.WebView2.WinForms.dll" desktop\lite.cs "$work\version.cs"
+          Get-Item "dist/Wickline-Lite-$env:VERSION.exe" | Format-List Name, Length
+
+      - name: Start the Lite app and look at its page
+        id: litetest
+        if: steps.lite.outcome == 'success'
+        continue-on-error: true
+        timeout-minutes: 4
+        shell: pwsh
+        run: |
+          $dir = Join-Path $env:RUNNER_TEMP 'lite-test'
+          New-Item -ItemType Directory -Force $dir | Out-Null
+          Copy-Item "dist/Wickline-Lite-$env:VERSION.exe" "$dir/Wickline-Lite.exe"
+          $p = Start-Process "$dir/Wickline-Lite.exe" -ArgumentList '--smoke', "$dir\result.txt", "$dir\picture.png" -PassThru
+          $null = $p.Handle # keeps the exit code readable
+          if (-not $p.WaitForExit(180000)) { $p.Kill(); throw 'The Lite app did not finish its test in 3 minutes' }
+          $result = if (Test-Path "$dir/result.txt") { Get-Content "$dir/result.txt" -Raw } else { 'no result' }
+          $result
+          if ($p.ExitCode -ne 0 -or -not $result.StartsWith('OK ')) { throw 'The Lite app did not open its page' }
+      - name: Keep the test's picture
+        if: steps.lite.outcome == 'success'
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: lite-test
+          path: |
+            ${{ runner.temp }}/lite-test/result.txt
+            ${{ runner.temp }}/lite-test/picture.png
+
       - run: npm ci
       # Only Chromium's English language files are packed, which makes the download smaller.
       # The app's own languages are all still there.
-      - name: Build the portable app
+      - name: Build the full app
         run: npx electron-builder --win portable --x64 --publish never -c.extraMetadata.version="$VERSION" -c.electronLanguages=en-US
+
       - name: Publish the release
+        env:
+          LITE: ${{ steps.litetest.outcome }}
         run: |
-          gh release create "v$VERSION" dist/*Portable*.exe --target "$GITHUB_SHA" --title "Wickline $VERSION" \
-            --notes "Portable app for Windows: download the .exe and run it, nothing to install. Based on Wickline (MIT License)."
+          files=(dist/*Portable*.exe)
+          notes="**Wickline-for-Windows-Portable-$VERSION.exe**: the full app. Download it and run it, nothing to install."
+          if [ "$LITE" = success ]; then
+            files+=("dist/Wickline-Lite-$VERSION.exe")
+            notes+=$'\n\n'"**Wickline-Lite-$VERSION.exe**: about a third of the size. It uses the WebView2 browser engine in Windows and has no Binance account section."
+          else
+            echo "::warning::The Lite app wasn't released: see the steps 'Build the Lite app' and 'Start the Lite app'"
+          fi
+          notes+=$'\n\n'"Each app keeps its data in a folder next to it, so give each one a folder of its own. Based on Wickline (MIT License)."
+          gh release create "v$VERSION" "${files[@]}" --target "$GITHUB_SHA" --title "Wickline $VERSION" --notes "$notes"

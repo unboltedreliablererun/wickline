@@ -36,7 +36,7 @@ import { AlertManager, CONDITIONS, alertText, chime } from './alerts.js';
 import { alertLineStyle } from './alert-line-style.js';
 import { ScriptEditor } from './script-editor.js';
 import { StrategyTester } from './strategy-tester.js';
-import { scriptStore, TEMPLATES } from './scripts.js';
+import { scriptStore } from './scripts.js';
 import { createNoticeLimiter, noticeMessage } from './script-notices.js';
 import {
   loadCommunity, communityHtml, communityCount, communityEntry, installedCopy, installCommunity, fetchCommunityCode,
@@ -1438,7 +1438,7 @@ $('#ind-list').addEventListener('click', async (e) => {
   if (edit) { indModal.hidden = true; editor.edit(edit.dataset.edit); return; }
   if (e.target.closest('[data-new]')) {
     indModal.hidden = true;
-    if (await editor.confirmDiscard()) editor.loadTemplate(TEMPLATES[0]);
+    if (await editor.confirmDiscard()) editor.loadTemplate(editor.starter());
     editor.open();
     return;
   }

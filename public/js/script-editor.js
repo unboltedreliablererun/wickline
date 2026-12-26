@@ -1,10 +1,12 @@
-// The script editor panel: write, save and add your own JavaScript indicators.
+// The script editor panel: write, save and add your own indicators, in Pine Script or JavaScript.
 
 import { scriptStore, TEMPLATES, engine } from './scripts.js';
 import { openPublish } from './community.js';
 import { $, esc, store } from './util.js';
 import { t, locale } from './i18n.js';
 import { askConfirm } from './confirm-dialog.js';
+import { isPine, PINE_KEYWORDS } from './pine-parser.js';
+import { PINE_TEMPLATES, PINE_DOCS } from './pine-templates.js';
 
 const KEYWORDS = new Set(['const', 'let', 'var', 'function', 'return', 'if', 'else', 'for', 'while', 'of', 'in', 'new',
   'true', 'false', 'null', 'undefined', 'NaN', 'break', 'continue', 'typeof', 'switch', 'case', 'default', 'do',
@@ -12,6 +14,24 @@ const KEYWORDS = new Set(['const', 'let', 'var', 'function', 'return', 'if', 'el
 const API = new Set(['strategy', 'indicator', 'input', 'plot', 'hline', 'fill', 'marker', 'log', 'ta', 'open', 'high', 'low', 'close',
   'volume', 'time', 'time_utc', 'hl2', 'hlc3', 'ohlc4', 'bar_index', 'n', 'na', 'nz', 'add', 'sub', 'mul', 'div', 'max', 'min',
   'iff', 'rgba', 'timeframe', 'symbol', 'Math']);
+
+const PINE_API = /^(indicator|strategy|input|plot|plotshape|plotchar|plotarrow|hline|fill|bgcolor|alert|ta|math|str|color|array|map|line|label|box|table|request|syminfo|timeframe|barstate|shape|location|size|extend|xloc|yloc|position|display|format|barmerge|open|high|low|close|volume|time|hl2|hlc3|ohlc4|bar_index|na|nz)$/;
+
+function highlightPine(code) {
+  const re = /(\/\/[^\n]*)|('(?:\\.|[^'\\\n])*'|"(?:\\.|[^"\\\n])*")|(\b\d+(?:\.\d+)?\b|#[0-9a-fA-F]{6,8}\b)|([A-Za-z_]\w*)/g;
+  let out = '', last = 0, m;
+  while ((m = re.exec(code))) {
+    out += esc(code.slice(last, m.index));
+    const [tok, comment, str, num, ident] = m;
+    const cls = comment ? 't-com' : str ? 't-str' : num ? 't-num' : PINE_KEYWORDS.has(ident) ? 't-kw' : PINE_API.test(ident) && code[m.index - 1] !== '.' ? 't-api' : '';
+    out += cls ? `<span class="${cls}">${esc(tok)}</span>` : esc(tok);
+    last = re.lastIndex;
+  }
+  return out + esc(code.slice(last)) + '\n';
+}
+
+/** Is code without a //@version line JavaScript? (It may have been pasted while the editor is set to Pine Script.) */
+const looksLikeJs = (code) => /^\s*(const|let|var)\s+[\w${[]+[^\n]*;\s*$/m.test(code) || /\b(indicator|strategy)\([^\n]*\{/.test(code);
 
 function highlight(code) {
   const re = /(\/\/[^\n]*|\/\*[\s\S]*?\*\/)|('(?:\\.|[^'\\\n])*'|"(?:\\.|[^"\\\n])*"|`(?:\\.|[^`\\])*`)|(\b\d+(?:\.\d+)?\b)|([A-Za-z_$][\w$]*)/g;
@@ -98,9 +118,31 @@ export class ScriptEditor {
     this.nameInput = $('#ed-name');
     this.current = null;
     this.dirty = false;
-    $('#ed-docs-panel').innerHTML = API_DOCS;
+    // The language of the script being edited. A //@version line makes any script Pine Script, so
+    // saved scripts need no extra field and JavaScript ones run exactly as before.
+    this.langSelect = document.createElement('select');
+    this.langSelect.id = 'ed-lang';
+    this.langSelect.className = 'select';
+    this.langSelect.setAttribute('aria-label', 'Script language');
+    this.langSelect.innerHTML = '<option value="pine">Pine Script</option><option value="js">JavaScript</option>';
+    $('#ed-new').before(this.langSelect);
+    this.setLang(store.get('editorLang', 'pine'));
+    this.langSelect.addEventListener('change', async () => {
+      const lang = this.langSelect.value;
+      this.langSelect.value = this.lang;
+      if (lang === this.lang || !await this.confirmDiscard()) return;
+      store.set('editorLang', lang);
+      this.setLang(lang);
+      this.loadTemplate(this.starter());
+    });
 
-    this.text.addEventListener('input', () => { this.dirty = true; this.refresh(); });
+    this.text.addEventListener('input', () => {
+      this.dirty = true;
+      const code = this.text.value;
+      if (isPine(code)) this.setLang('pine');
+      else if (this.lang === 'pine' && looksLikeJs(code)) this.setLang('js');
+      this.refresh();
+    });
     this.text.addEventListener('scroll', () => this.syncScroll());
     this.text.addEventListener('keydown', (e) => this.onKey(e));
     this.nameInput.addEventListener('input', () => { this.dirty = true; });
@@ -128,13 +170,18 @@ export class ScriptEditor {
     const menu = $('#ed-new-menu');
     // Two groups, so a signals indicator is never mistaken for a strategy that can be backtested.
     const isStrategy = (tpl) => /^\s*strategy\(/m.test(tpl.code);
-    const item = (tpl) => `<button class="layout-opt" data-tpl="${TEMPLATES.indexOf(tpl)}">${esc(tpl.label)}</button>`;
+    const item = (tpl) => `<button class="layout-opt" data-tpl="${this.templates().indexOf(tpl)}">${esc(tpl.label)}</button>`;
     const group = (title, note, list) => `<div class="menu-title">${esc(title)}<small>${esc(note)}</small></div>${list.map(item).join('')}`;
-    menu.innerHTML = group(t('ed.new.indicators'), t('ed.new.indicatorsNote'), TEMPLATES.filter((tpl) => !isStrategy(tpl)))
-      + group(t('ed.new.strategies'), t('ed.new.strategiesNote'), TEMPLATES.filter(isStrategy));
+    const fillMenu = () => {
+      const all = this.templates();
+      menu.innerHTML = group(t('ed.new.indicators'), t('ed.new.indicatorsNote'), all.filter((tpl) => !isStrategy(tpl)))
+        + group(t('ed.new.strategies'), t('ed.new.strategiesNote'), all.filter(isStrategy));
+    };
+    fillMenu();
     $('#ed-new').addEventListener('click', () => {
       menu.hidden = !menu.hidden;
       if (menu.hidden) return;
+      fillMenu(); // the templates of the language the editor is set to
       // Open on the side with more room and scroll within it, never covering the New button.
       const r = $('#ed-new').getBoundingClientRect();
       const above = r.top - 12, below = window.innerHeight - r.bottom - 12;
@@ -147,7 +194,8 @@ export class ScriptEditor {
       const b = e.target.closest('[data-tpl]');
       if (!b) return;
       menu.hidden = true;
-      if (await this.confirmDiscard()) this.loadTemplate(TEMPLATES[Number(b.dataset.tpl)]);
+      const tpl = this.templates()[Number(b.dataset.tpl)];
+      if (await this.confirmDiscard()) this.loadTemplate(tpl);
     });
     document.addEventListener('mousedown', (e) => {
       if (!menu.hidden && !menu.contains(e.target) && !e.target.closest('#ed-new')) menu.hidden = true;
@@ -168,8 +216,21 @@ export class ScriptEditor {
     this.renderList();
     const last = store.get('editorScript', null);
     if (last && scriptStore.get(last)) this.loadScript(last);
-    else this.loadTemplate(TEMPLATES[1]);
+    else this.loadTemplate(this.templates()[1]);
   }
+
+  setLang(lang) {
+    const next = lang === 'js' ? 'js' : 'pine';
+    if (next === this.lang) return;
+    this.lang = next;
+    this.langSelect.value = next;
+    $('#ed-docs-panel').innerHTML = next === 'pine' ? PINE_DOCS : API_DOCS;
+  }
+
+  templates() { return this.lang === 'pine' ? PINE_TEMPLATES : TEMPLATES; }
+
+  /** A blank script in the language the user last picked. */
+  starter() { return (store.get('editorLang', 'pine') === 'js' ? TEMPLATES : PINE_TEMPLATES)[0]; }
 
   get isOpen() { return !this.el.hidden; }
 
@@ -203,7 +264,7 @@ export class ScriptEditor {
   renderList() {
     const list = scriptStore.list().sort((a, b) => a.name.localeCompare(b.name));
     this.select.innerHTML = `<option value="">${esc(list.length ? t('ed.myScripts') : t('ed.noScripts'))}</option>`
-      + list.map((s) => `<option value="${esc(s.id)}">${esc(s.name)}</option>`).join('');
+      + list.map((s) => `<option value="${esc(s.id)}">${esc(s.name)}${isPine(s.code) ? ' · Pine' : ''}</option>`).join('');
     this.select.value = this.current && list.some((s) => s.id === this.current) ? this.current : '';
     $('#ed-delete').disabled = !this.current;
   }
@@ -213,6 +274,7 @@ export class ScriptEditor {
     if (!s) return;
     this.current = s.id;
     this.text.value = s.code;
+    this.setLang(isPine(s.code) ? 'pine' : 'js');
     this.nameInput.value = s.name;
     this.dirty = false;
     store.set('editorScript', s.id);
@@ -231,16 +293,17 @@ export class ScriptEditor {
   loadTemplate(tpl) {
     this.current = null;
     this.text.value = tpl.code;
+    this.setLang(isPine(tpl.code) ? 'pine' : 'js');
     this.nameInput.value = '';
     this.dirty = false;
     this.renderList();
     this.refresh();
     this.clearConsole();
-    this.print('info', t('ed.newFrom', { name: tpl.name }));
+    this.print('info', t('ed.newFrom', { name: tpl.name || tpl.label }));
   }
 
   refresh() {
-    this.hl.innerHTML = highlight(this.text.value);
+    this.hl.innerHTML = this.lang === 'pine' ? highlightPine(this.text.value) : highlight(this.text.value);
     const lines = this.text.value.split('\n').length;
     if (this.gutter.childElementCount !== lines) {
       this.gutter.innerHTML = Array.from({ length: lines }, (_, i) => `<div>${i + 1}</div>`).join('');
@@ -255,11 +318,12 @@ export class ScriptEditor {
 
   onKey(e) {
     const t = this.text;
+    const tab = this.lang === 'pine' ? '    ' : '  ';
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') { e.preventDefault(); this.save(); return; }
     if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') { e.preventDefault(); this.addToChart(); return; }
     if (e.key === 'Tab') {
       e.preventDefault();
-      document.execCommand?.('insertText', false, '  ') || t.setRangeText('  ', t.selectionStart, t.selectionEnd, 'end');
+      document.execCommand?.('insertText', false, tab) || t.setRangeText(tab, t.selectionStart, t.selectionEnd, 'end');
       this.refresh();
       return;
     }
@@ -268,7 +332,8 @@ export class ScriptEditor {
       const before = t.value.slice(0, t.selectionStart);
       const line = before.slice(before.lastIndexOf('\n') + 1);
       let indent = /^\s*/.exec(line)[0];
-      if (/[{([]\s*$/.test(line)) indent += '  ';
+      if (/[{([]\s*$/.test(line)) indent += tab;
+      else if (this.lang === 'pine' && (/=>\s*$/.test(line) || /^\s*(if|else|for|while|switch|type|enum)\b/.test(line) || /=\s*(if|for|while|switch)\b/.test(line))) indent += tab;
       e.preventDefault();
       document.execCommand?.('insertText', false, `\n${indent}`) || t.setRangeText(`\n${indent}`, t.selectionStart, t.selectionEnd, 'end');
       this.refresh();
@@ -300,6 +365,11 @@ export class ScriptEditor {
 
   /** Runs the code once on the active chart's data. Returns the result, or null on error. */
   async compile() {
+    // Pine written without its version line: add the line, since that's what marks a script as Pine.
+    if (this.lang === 'pine' && !isPine(this.text.value)) {
+      this.text.value = `//@version=6\n${this.text.value}`;
+      this.refresh();
+    }
     const view = this.getView();
     const bars = view?.bars?.length ? view.bars : sampleBars();
     try {
@@ -345,6 +415,7 @@ export class ScriptEditor {
 
   /** Checks the script compiles, then opens the Publish dialog (it continues on GitHub). */
   async publish() {
+    if (this.lang === 'pine') { this.print('warn', 'The Wickline community library only takes JavaScript scripts, so this Pine script can\'t be published there.'); return; }
     const res = await this.compile();
     if (!res) { this.print('error', t('ed.fixBeforePublish')); return; }
     const mine = this.current && scriptStore.get(this.current);
@@ -365,7 +436,7 @@ export class ScriptEditor {
     scriptStore.remove(this.current);
     this.current = null;
     this.dirty = false;
-    this.loadTemplate(TEMPLATES[0]);
+    this.loadTemplate(this.starter());
     this.print('info', t('ed.deleted', { name: s.name }));
   }
 }

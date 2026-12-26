@@ -7,6 +7,7 @@ import { t } from './i18n.js';
 import { appVersion } from './env.js';
 import { cleanVersion } from './script-version.js';
 import { writeBlocked } from './storage-lock.js';
+import { isPine } from './pine-parser.js';
 
 const KEY = 'wickline.scripts';
 const TIMEOUT_MS = 3000;
@@ -160,7 +161,7 @@ class ScriptEngine {
       // The bars are packed now, so a run that has to wait for a worker still uses the bars of this moment.
       // Every run knows this app's version, so a script's `requires` is checked wherever it runs.
       const runCtx = { ...ctx, appVersion: appVersion() };
-      this.dispatch(k, { id: ++this.seq, code: src, data: packBars(bars, usesUtcTime(src)), inputs, ctx: runCtx, timeoutMs, resolve, reject });
+      this.dispatch(k, { id: ++this.seq, code: src, data: packBars(bars, usesUtcTime(src) || isPine(src)), inputs, ctx: runCtx, timeoutMs, resolve, reject });
     });
   }
 

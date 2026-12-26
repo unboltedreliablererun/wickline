@@ -1380,8 +1380,8 @@ export class ChartView {
       price: level, color: def.levelColors?.[k] || THEMES[currentTheme].level,
       lineWidth: 1, lineStyle: LWC.LineStyle.Dashed, axisLabelVisible: false,
     }));
-    entry.fillPrims = (def.fills || []).map((f) => {
-      const prim = new BandFill(() => this.fillArrays(entry, f), f);
+    entry.fillPrims = (def.fills || []).map((f, k) => {
+      const prim = new BandFill(() => this.fillArrays(entry, f, k), f);
       first.attachPrimitive(prim);
       return { prim, target: first };
     });
@@ -1475,12 +1475,12 @@ export class ChartView {
     this.buildLegend();
   }
 
-  fillArrays(entry, f) {
+  fillArrays(entry, f, k) {
     if (!entry.out) return null;
     const n = entry.outLen ?? this.bars.length;
     const arr = (k) => entry.out[k] ?? (f.consts && k in f.consts ? this.constArray(f.consts[k], n) : null);
     const a = arr(f.from), b = arr(f.to);
-    return a && b ? { a, b } : null;
+    return a && b ? { a, b, colors: entry.def?.fills?.[k]?.barColors } : null; // the latest run's colors
   }
 
   removeEntrySeries(entry) {

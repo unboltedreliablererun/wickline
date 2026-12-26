@@ -8,6 +8,8 @@ import { usesUtcTime } from './script-time.js';
 import { createDrawingApi } from './script-drawings-data.js';
 import { NOTICE_LIMITS } from './script-notices.js';
 import { cleanVersion, tooOld } from './script-version.js';
+import { isPine } from './pine-parser.js';
+import { runPine } from './pine-compiler.js';
 
 // Scripts can be shared publicly, so take away everything that reaches the network, the app's
 // storage or the page before any script runs. (`(() => {}).constructor('return this')()` gets around
@@ -274,7 +276,7 @@ function run({ code, data, inputs = {}, ctx = {} }) {
         if (typeof x === 'string' && /^p\d+$/.test(x) && Number(x.slice(1)) < out.plots.length) return x;
         throw new Error('fill(): pass two values returned by plot(), or numbers');
       };
-      out.fills.push({ from: ref(a), to: ref(b), color: opts.color || 'rgba(79, 163, 247, 0.12)' });
+      out.fills.push({ from: ref(a), to: ref(b), color: opts.color || 'rgba(79, 163, 247, 0.12)', ...(Array.isArray(opts.colors) ? { colors: opts.colors } : {}) });
     },
     marker(condition, opts = {}) {
       const c = toSeries(condition, 'marker()');
@@ -308,6 +310,22 @@ function run({ code, data, inputs = {}, ctx = {} }) {
       return `rgba(${(v >> 16) & 255}, ${(v >> 8) & 255}, ${v & 255}, ${alpha})`;
     },
   };
+
+  // Pine Script (a script with a //@version line) runs bar by bar in pine-compiler.js, over the same functions.
+  if (isPine(code)) {
+    try {
+      const utc = data.utcTime ? col('utcTime') : null;
+      const pine = runPine(code, { api, data: { time, utc, open, high, low, close, volume }, ctx, noPlots: !!ctx.noPlots, exits: strat.exits });
+      if (pine) {
+        out.strategy = runBacktest(bars, strat, { ...strat.props, ...(ctx.strategy || {}) }, pine.onBar, ctx.tfSec || 86400);
+        pine.finish();
+      }
+    } catch (e) {
+      return { ok: false, error: e.name === 'PineError' ? e.message : `${e.name || 'Error'}: ${e.message}`, line: e.line ?? null, logs };
+    }
+    if (ctx.noPlots) { out.plots = []; out.fills = []; out.drawings = []; out.notices = []; }
+    return { ok: true, result: { ...out, logs } };
+  }
 
   const names = [...Object.keys(api), ...BLOCKED];
   let fn;

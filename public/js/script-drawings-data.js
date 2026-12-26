@@ -1,6 +1,6 @@
 // Bounded, flat, price/time-anchored script geometry. No DOM, extra series or autoscale data.
 // Shared by the worker and the page's untrusted-result boundary.
-export const DRAW_LIMITS = Object.freeze({ objects: 512, rows: 24, columns: 8, text: 40 });
+export const DRAW_LIMITS = Object.freeze({ objects: 512, rows: 24, pineRows: 60, columns: 8, text: 40 });
 const styles = ['solid', 'dashed', 'dotted'];
 const corners = ['topRight', 'topLeft', 'bottomRight', 'bottomLeft'];
 const text = (v) => typeof v === 'string' ? v.slice(0, DRAW_LIMITS.text) : typeof v === 'number' ? String(v).slice(0, DRAW_LIMITS.text) : '';
@@ -9,15 +9,20 @@ const pick = (v, values, def) => values.includes(v) ? v : def;
 const index = (i, n) => Number.isInteger(i) && i >= 0 && i < n;
 const price = (v) => typeof v === 'number' && Number.isFinite(v);
 
+const maxRows = (v) => (v?.fit === true ? DRAW_LIMITS.pineRows : DRAW_LIMITS.rows);
+const cellColors = (rows, list, color) => rows.map((r, i) => r.map((_, k) => color(Array.isArray(list?.[i]) ? list[i][k] : null, null)));
+
 export function cleanDrawing(v, n, color) {
   if (!v || typeof v !== 'object') return null;
   const type = v.type;
   if (type === 'table') {
-    if (!Array.isArray(v.rows) || !v.rows.length || v.rows.length > DRAW_LIMITS.rows) return null;
+    if (!Array.isArray(v.rows) || !v.rows.length || v.rows.length > maxRows(v)) return null;
     if (v.rows.some((r) => !Array.isArray(r) || r.length > DRAW_LIMITS.columns)) return null;
     if (!v.rows.some((r) => r.length)) return null; // The renderer cannot paint a table with no cells.
     return { type, rows: v.rows.map((r) => r.map(text)), position: pick(v.position, corners, 'topRight'),
-      fontSize: bounded(v.fontSize, 8, 24, 10), color: color(v.color, null), background: color(v.background, null) };
+      fontSize: bounded(v.fontSize, 8, 24, 10), color: color(v.color, null), background: color(v.background, null),
+      // Pine tables: a text and a background color per cell, and a size that shrinks to fit the pane.
+      ...(v.fit === true ? { fit: true, colors: cellColors(v.rows, v.colors, color), fills: cellColors(v.rows, v.fills, color) } : {}) };
   }
   if (!index(v.i1, n)) return null;
   const base = { type, i1: v.i1, color: color(v.color, '#4FA3F7') };
@@ -54,8 +59,8 @@ export function createDrawingApi(n, items, color, suppressed = false) {
     text: (i1, p1, o = {}) => add({ ...o, type: 'text', i1, p1 }),
     vline: (i1, o = {}) => add({ ...o, type: 'vline', i1 }),
     table(rows, o = {}) {
-      if (!suppressed && (!Array.isArray(rows) || rows.length > DRAW_LIMITS.rows || rows.some((r) => !Array.isArray(r) || r.length > DRAW_LIMITS.columns))) {
-        throw new Error(`draw.table(): at most ${DRAW_LIMITS.rows} rows of ${DRAW_LIMITS.columns} cells`);
+      if (!suppressed && (!Array.isArray(rows) || rows.length > maxRows(o) || rows.some((r) => !Array.isArray(r) || r.length > DRAW_LIMITS.columns))) {
+        throw new Error(`draw.table(): at most ${maxRows(o)} rows of ${DRAW_LIMITS.columns} cells`);
       }
       add({ ...o, type: 'table', rows });
     },

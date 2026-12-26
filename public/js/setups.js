@@ -156,6 +156,7 @@ export const EXCLUDED = Object.freeze({
   'wickline.sideTab': 'last open side panel tab',
   'wickline.marketGroup': 'last open market group',
   'wickline.editorScript': 'last script open in the editor',
+  'wickline.editorLang': 'language new scripts start in (Pine Script or JavaScript)',
   'wickline.communitySort': 'community list sort order',
   'wickline.screener': 'screener filters (view state)',
   'wickline.heatmap': 'heatmap filters (view state)',

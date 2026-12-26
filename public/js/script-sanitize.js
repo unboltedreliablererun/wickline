@@ -157,7 +157,9 @@ export function sanitizeResult(r, { bars } = {}) {
   const known = (x) => typeof x === 'string' && (/^p\d{1,3}$/.test(x) ? Number(x.slice(1)) < plots.length : Object.hasOwn(consts, x));
   const fills = list(o.fills, LIMITS.fills)
     .filter((f) => f && known(f.from) && known(f.to))
-    .map((f) => ({ from: f.from, to: f.to, color: color(f.color, 'rgba(79, 163, 247, 0.12)') }));
+    .map((f) => ({ from: f.from, to: f.to, color: color(f.color, 'rgba(79, 163, 247, 0.12)'),
+      // One color per bar (Pine scripts): read by index, exactly as many as there are bars.
+      ...(Array.isArray(f.colors) && f.colors.length === n ? { barColors: Array.from({ length: n }, (_, i) => color(f.colors[i], 'rgba(0, 0, 0, 0)')) } : {}) }));
   budget.spend(fills.length);
 
   const hlines = list(o.hlines, LIMITS.hlines).map((h) => ({ price: toNum(h?.price), color: color(h?.color, '#8E8A82') }));

@@ -75,7 +75,7 @@ export class BandFill {
   draw(target) {
     const arrays = this.hidden ? null : this.getArrays();
     if (!arrays || !this.series || !this.chart) return;
-    const { a, b } = arrays;
+    const { a, b, colors } = arrays; // colors: one per bar (Pine scripts), or none
     const ts = this.chart.timeScale();
     const range = ts.getVisibleLogicalRange();
     if (!range || !a?.length) return;
@@ -100,7 +100,7 @@ export class BandFill {
         const x = ts.logicalToCoordinate(i);
         const ya = this.series.priceToCoordinate(va), yb = this.series.priceToCoordinate(vb);
         if (x == null || ya == null || yb == null) { flush(); continue; }
-        const color = this.fill.colors ? (va >= vb ? this.fill.colors[0] : this.fill.colors[1]) : this.fill.color;
+        const color = colors ? colors[i] : this.fill.colors ? (va >= vb ? this.fill.colors[0] : this.fill.colors[1]) : this.fill.color;
         if (runColor && color !== runColor) {
           const last = run[run.length - 1];
           flush();

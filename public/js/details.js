@@ -76,6 +76,8 @@ const CSS_TEXT = `
 .sd h4 { margin: 14px 0 6px; font-size: 12.5px; color: var(--text-strong); }
 .sd-stat { display: flex; justify-content: space-between; padding: 2px 0; font-size: 12px; color: var(--muted); }
 .sd-stat b { color: var(--text-strong); font-weight: 600; }
+.sd-pos { width: 100%; text-align: left; } .sd-pos:hover { background: var(--panel-2); }
+.sd-stat b.up { color: var(--up); } .sd-stat b.down { color: var(--down); }
 .sd-perf { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
 .sd-perf div { padding: 6px 2px; border-radius: 5px; text-align: center; font-weight: 600; font-size: 12px; background: var(--panel-2); }
 .sd-perf .up { background: color-mix(in srgb, var(--up) 16%, transparent); }
@@ -88,9 +90,9 @@ const CSS_TEXT = `
 `;
 
 export class SymbolDetails {
-  /** after: the watchlist's rows; getView: the active chart. */
-  constructor({ after, getView }) {
-    this.getView = getView;
+  /** after: the watchlist's rows; getView: the active chart; onPick: opens a symbol; account: () => the Binance account (binance-account.js), if any. */
+  constructor({ after, getView, onPick, account = () => null }) {
+    Object.assign(this, { getView, onPick, account });
     const style = document.createElement('style');
     style.textContent = CSS_TEXT;
     document.head.append(style);
@@ -106,6 +108,7 @@ export class SymbolDetails {
     this.stream = new QuoteStream((full, q) => { if (full === this.symbol) { this.quote = q; this.paint(); } });
     this.visible = false;
     this.head.addEventListener('click', (e) => { if (e.target.closest('button')) this.toggle(); });
+    this.body.addEventListener('click', (e) => { const p = e.target.closest('[data-acc-sym]'); if (p) this.onPick?.(p.dataset.accSym); });
     const grip = this.el.querySelector('.sd-grip');
     grip.addEventListener('pointerdown', (e) => {
       e.preventDefault();
@@ -228,6 +231,7 @@ export class SymbolDetails {
       <div class="sd-tags"><span>${esc(sourceName(s))}</span>${crypto ? '<span class="open">● Open 24/7</span>' : ''}</div>
       <div class="sd-price">${num(price)}<small>${esc(d?.meta?.currency || '')}</small></div>
       <div class="sd-chg ${cls(change)}">${abs == null ? '' : `${signed(abs, num(Math.abs(abs)))} &nbsp;${pct(change)}<small>${crypto && Number.isFinite(quoted) ? '24h' : 'today'}</small>`}</div>
+      ${this.account()?.html(s, price) || ''}
       ${today ? range("Day's range", Math.min(today.low, price ?? today.low), Math.max(today.high, price ?? today.high)) : ''}
       ${year ? range('52-week range', year.low, year.high) : ''}
       ${today && avg > 0 ? `<h4>Key stats</h4><div class="sd-stat"><span>Volume today</span><b>${formatVolume(today.volume)}</b></div><div class="sd-stat"><span>Average volume (30 days)</span><b>${formatVolume(avg)}</b></div>` : ''}

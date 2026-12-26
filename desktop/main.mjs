@@ -2,7 +2,7 @@
 // Runs the built-in server on this computer — so stocks, ETFs, forex and futures work without
 // any key, using the user's own internet connection — and shows the app in its own window.
 
-import { app, BrowserWindow, dialog, ipcMain, Menu, session, shell } from 'electron';
+import { app, BrowserWindow, dialog, ipcMain, Menu, safeStorage, session, shell } from 'electron';
 import { readFileSync, writeFileSync, mkdirSync, rmSync, readdirSync, copyFileSync, existsSync, renameSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -10,6 +10,7 @@ import { fileURLToPath } from 'node:url';
 import { startServer } from '../server.mjs';
 import { setupProxy } from './proxy.mjs';
 import { setupUpdater } from './updater.mjs';
+import { setupBinance } from './binance.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ICON = path.join(HERE, '..', 'build', 'icon.png');
@@ -254,6 +255,8 @@ app.whenReady().then(async () => {
     .catch((e) => console.error('Could not set up the network proxy:', e));
   // Updates that install themselves (the installed Windows app, the Linux AppImage): desktop/updater.mjs.
   try { setupUpdater({ ipcMain, isAppUrl, getWindow: () => mainWindow }); } catch (e) { console.error('Updater:', e); }
+  // The user's own Binance account, read only, once they connect a key in the settings: desktop/binance.mjs.
+  try { setupBinance({ ipcMain, isAppUrl, safeStorage, dir: app.getPath('userData') }); } catch (e) { console.error('Binance account:', e?.message); }
   mainWindow = createMainWindow();
 }).catch(async (e) => {
   await showStartError(e);

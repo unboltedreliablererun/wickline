@@ -1,4 +1,4 @@
-// The Screener panel. Its Crypto futures tab is crypto-screener.js; this file has the Stocks tab:
+// The Screener panel. Its Crypto tab (futures and spot) is crypto-screener.js; this file has the Stocks tab:
 // ready-made ideas (gainers, unusual volume, breakouts, oversold...),
 // filters, a sortable table with signal tags, and market insights, for the US or another stock
 // market. Data comes from the server's /api/screener?market= (lib/screener.mjs); clicking a row
@@ -115,17 +115,17 @@ export class Screener {
     if (!MARKETS.some(([k]) => k === this.state.market)) this.state.market = 'us';
     this.sort = null; // column clicked by the user (else the idea's own order)
 
-    // The Crypto futures tab has a body of its own, so each tab keeps its place.
+    // The Crypto tab has a body of its own, so each tab keeps its place.
     this.state.futures = { ...(this.state.futures || {}) };
     const cryptoBody = document.createElement('div');
     cryptoBody.className = 'sc-body';
     cryptoBody.hidden = true;
     this.body.after(cryptoBody);
-    this.crypto = new CryptoScreener({ body: cryptoBody, onPick, getActiveSymbol, state: this.state.futures, save: () => this.save() });
+    this.crypto = new CryptoScreener({ body: cryptoBody, onPick, getActiveSymbol, state: this.state.futures, save: () => this.save(), onMarket: () => this.renderSub() });
     this.tabs = document.createElement('div');
     this.tabs.className = 'st-tabs';
     this.tabs.setAttribute('role', 'tablist');
-    this.tabs.innerHTML = '<button role="tab" data-sctab="stocks">Stocks</button><button role="tab" data-sctab="futures">Crypto futures</button>';
+    this.tabs.innerHTML = '<button role="tab" data-sctab="stocks">Stocks</button><button role="tab" data-sctab="futures">Crypto</button>';
     this.el.querySelector('.ed-title').after(this.tabs);
     this.tabs.addEventListener('click', (e) => {
       const tab = e.target.closest('[data-sctab]')?.dataset.sctab;
@@ -155,7 +155,7 @@ export class Screener {
   renderSub() {
     const sub = this.el.querySelector('.sc-sub');
     const m = this.state.market;
-    if (sub && this.state.tab === 'futures') { sub.textContent = `USDT and USDC perpetuals · ${t('sc.subHint')}`; return; }
+    if (sub && this.state.tab === 'futures') { sub.textContent = `USDT and USDC ${this.state.futures.market === 'spot' ? 'spot pairs' : 'perpetual futures'} · ${t('sc.subHint')}`; return; }
     if (sub) sub.textContent = m === 'us' ? t('app.sc.sub') : `${marketName(m)} · ${t('sc.subHint')}`;
   }
 
@@ -178,7 +178,7 @@ export class Screener {
     this.el.hidden = false;
     document.body.classList.add('screener-open');
     window.dispatchEvent(new Event('resize'));
-    // Stocks need the app's server, so a website opens on the futures until a tab is picked.
+    // Stocks need the app's server, so a website opens on crypto until a tab is picked.
     const mode = await dataMode();
     if (!this.state.tab) this.state.tab = mode === 'server' ? 'stocks' : 'futures';
     if (this.isOpen) this.showTab();

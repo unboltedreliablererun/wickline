@@ -104,7 +104,7 @@ const restIndex = { BINANCE: 0, BINANCEF: 0 };
 // minutes to days. After either, no more requests to that market until it says (or a while).
 const backoffUntil = { BINANCE: 0, BINANCEF: 0 };
 
-async function binanceGet(src, path) {
+export async function binanceGet(src, path) {
   if (Date.now() < backoffUntil[src]) {
     throw Object.assign(new Error(t('feed.backoff', { source: SOURCES[src].name })), { status: 429 });
   }
@@ -129,7 +129,7 @@ async function binanceGet(src, path) {
 }
 
 let futuresInfo = null;
-const futuresExchangeInfo = () => (futuresInfo ||= binanceGet('BINANCEF', '/fapi/v1/exchangeInfo').catch((e) => { futuresInfo = null; throw e; }));
+export const futuresExchangeInfo = () => (futuresInfo ||= binanceGet('BINANCEF', '/fapi/v1/exchangeInfo').catch((e) => { futuresInfo = null; throw e; }));
 
 /**
  * Crypto timeframes the exchange doesn't have are grouped from a smaller interval, on a UTC grid

@@ -1,4 +1,5 @@
-// Stock screener panel: ready-made ideas (gainers, unusual volume, breakouts, oversold...),
+// The Screener panel. Its Crypto futures tab is crypto-screener.js; this file has the Stocks tab:
+// ready-made ideas (gainers, unusual volume, breakouts, oversold...),
 // filters, a sortable table with signal tags, and market insights, for the US or another stock
 // market. Data comes from the server's /api/screener?market= (lib/screener.mjs); clicking a row
 // opens it on the active chart.
@@ -7,6 +8,7 @@ import { apiUrl, dataMode } from './env.js';
 import { $, esc, store, formatVolume, fixed, copyText } from './util.js';
 import { t, locale } from './i18n.js';
 import { appZone, instantText } from './time-display.js';
+import { CryptoScreener } from './crypto-screener.js';
 import { groupName as sectorName, MARKETS as HEATMAP_MARKETS, tileCode } from './heatmap.js';
 
 /** Markets: the heatmap's stock markets ('us' is every US-listed stock; the others, a market's largest companies). */
@@ -113,6 +115,26 @@ export class Screener {
     if (!MARKETS.some(([k]) => k === this.state.market)) this.state.market = 'us';
     this.sort = null; // column clicked by the user (else the idea's own order)
 
+    // The Crypto futures tab has a body of its own, so each tab keeps its place.
+    this.state.futures = { ...(this.state.futures || {}) };
+    const cryptoBody = document.createElement('div');
+    cryptoBody.className = 'sc-body';
+    cryptoBody.hidden = true;
+    this.body.after(cryptoBody);
+    this.crypto = new CryptoScreener({ body: cryptoBody, onPick, getActiveSymbol, state: this.state.futures, save: () => this.save() });
+    this.tabs = document.createElement('div');
+    this.tabs.className = 'st-tabs';
+    this.tabs.setAttribute('role', 'tablist');
+    this.tabs.innerHTML = '<button role="tab" data-sctab="stocks">Stocks</button><button role="tab" data-sctab="futures">Crypto futures</button>';
+    this.el.querySelector('.ed-title').after(this.tabs);
+    this.tabs.addEventListener('click', (e) => {
+      const tab = e.target.closest('[data-sctab]')?.dataset.sctab;
+      if (!tab || tab === this.state.tab) return;
+      this.state.tab = tab;
+      this.save();
+      this.showTab();
+    });
+
     this.el.querySelector('#sc-close').addEventListener('click', () => this.close());
     this.el.addEventListener('click', (e) => this.onClick(e));
     this.el.addEventListener('change', (e) => this.onChange(e));
@@ -133,6 +155,7 @@ export class Screener {
   renderSub() {
     const sub = this.el.querySelector('.sc-sub');
     const m = this.state.market;
+    if (sub && this.state.tab === 'futures') { sub.textContent = `USDT and USDC perpetuals · ${t('sc.subHint')}`; return; }
     if (sub) sub.textContent = m === 'us' ? t('app.sc.sub') : `${marketName(m)} · ${t('sc.subHint')}`;
   }
 
@@ -155,6 +178,24 @@ export class Screener {
     this.el.hidden = false;
     document.body.classList.add('screener-open');
     window.dispatchEvent(new Event('resize'));
+    // Stocks need the app's server, so a website opens on the futures until a tab is picked.
+    const mode = await dataMode();
+    if (!this.state.tab) this.state.tab = mode === 'server' ? 'stocks' : 'futures';
+    if (this.isOpen) this.showTab();
+  }
+
+  async showTab() {
+    const futures = this.state.tab === 'futures';
+    this.tabs.querySelectorAll('[data-sctab]').forEach((b) => {
+      b.classList.toggle('on', b.dataset.sctab === this.state.tab);
+      b.setAttribute('aria-selected', String(b.dataset.sctab === this.state.tab));
+    });
+    this.body.hidden = futures;
+    this.crypto.body.hidden = !futures;
+    this.renderSub();
+    clearTimeout(this.timer);
+    if (futures) { this.crypto.start(); return; }
+    this.crypto.stop();
     if ((await dataMode()) !== 'server') {
       this.body.innerHTML = `<div class="st-empty"><b>${t('sc.desktopOnly')}</b>
         <span>${t('sc.desktopOnlyBody')}</span></div>`;
@@ -168,6 +209,7 @@ export class Screener {
     this.el.hidden = true;
     document.body.classList.remove('screener-open');
     clearTimeout(this.timer);
+    this.crypto.stop();
     window.dispatchEvent(new Event('resize'));
   }
 
@@ -187,7 +229,7 @@ export class Screener {
       if (market !== this.state.market) return;
       if (!this.data) this.body.innerHTML = `<div class="st-empty"><b>${t('sc.loadError')}</b><span>${esc(e.message)}</span></div>`;
     }
-    if (!this.isOpen) return;
+    if (!this.isOpen || this.state.tab === 'futures') return;
     // Faster while the trend metrics are still being calculated.
     const busy = this.data && this.data.tech.done < this.data.tech.total;
     this.timer = setTimeout(() => this.load(), busy ? 15000 : 60000);

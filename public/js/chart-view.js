@@ -849,6 +849,7 @@ export class ChartView {
       window.addEventListener('pointermove', move);
       window.addEventListener('pointerup', up);
     }, true);
+    this.watchVerticalDrag();
     this.chartEl.addEventListener('dblclick', (e) => {
       const p = this.drawingPoint(e);
       if (!p || this.replayPick || this.drawings.tool !== 'cursor') return;
@@ -1249,6 +1250,65 @@ export class ChartView {
     return s.scaleMode || 'normal';
   }
 
+  /** Is the main price scale fitting itself to the bars on screen (not dragged or locked)? */
+  isAutoScaled() { return this.main?.priceScale?.()?.options?.().autoScale !== false; }
+
+  /**
+   * Dragging the chart up or down moves the prices with it. The library does that only while the
+   * scale isn't on auto, so a drag that is clearly up or down turns auto off, for the pane it's in,
+   * and moves the prices itself until the button is let go; the next drags are the library's own.
+   * Auto (in the footer or the Scale menu) or a double click on the price axis fits the prices again.
+   */
+  watchVerticalDrag() {
+    const SLOP = 8; // px up or down before a sideways pan becomes a free one
+    this.chartEl.addEventListener('pointerdown', (e) => {
+      this.endVerticalDrag?.();
+      if (e.button !== 0 || !e.isPrimary) return;
+      const wasAuto = this.isAutoScaled();
+      const pane = this.chart.panes().find((p) => {
+        const r = p.getHTMLElement()?.getBoundingClientRect(), x = e.clientX - this.chartEl.getBoundingClientRect().left;
+        return r && e.clientY >= r.top && e.clientY <= r.top + p.getHeight() && x >= 0 && x <= this.chart.timeScale().width();
+      });
+      const main = pane === this.chart.panes()[0];
+      const free = () => !this.destroyed && !this.rebuilding && !this.replayPick && !this.drag && !this.state.lockScale && !this.barInspector?.active
+        && !this.shiftMeasure?.session && !this.drawings.drag && !this.drawings.measuring && !this.drawings.erasing
+        && this.chart.options().handleScroll?.pressedMouseMove !== false && this.chart.options().handleScroll !== false;
+      let from = null; // { y, range, height, log, sign } once the drag is up or down
+      const move = (ev) => {
+        if (ev.pointerId !== e.pointerId || !pane) return;
+        if (!from) {
+          const dy = Math.abs(ev.clientY - e.clientY);
+          if (dy < SLOP || dy < Math.abs(ev.clientX - e.clientX) / 2 || !free()) return;
+          const ps = (main ? this.main : pane.getSeries()[0])?.priceScale?.();
+          const o = ps?.options?.(), range = o?.autoScale ? ps.getVisibleRange() : null;
+          if (!range || !(range.to > range.from)) { end(); return; } // already free: the library moves it
+          ps.setAutoScale(false);
+          const m = o.scaleMargins || { top: 0, bottom: 0 };
+          from = { ps, y: ev.clientY, range, height: Math.max(20, pane.getHeight() * (1 - m.top - m.bottom)),
+            log: main && this.scaleModeApplied() === 'log' && range.from > 0, sign: o.invertScale ? -1 : 1 };
+        }
+        const { ps, y, range, height, log, sign } = from, k = (sign * (ev.clientY - y)) / height;
+        if (log) { const f = (range.to / range.from) ** k; this.setPriceRange({ from: range.from * f, to: range.to * f }); }
+        else { const d = (range.to - range.from) * k; ps.setVisibleRange({ from: range.from + d, to: range.to + d }); }
+      };
+      const end = () => {
+        window.removeEventListener('pointermove', move);
+        window.removeEventListener('pointerup', up);
+        window.removeEventListener('pointercancel', up);
+        this.endVerticalDrag = null;
+      };
+      const up = () => {
+        end();
+        // After the library's own handling (a drag of the price axis turns auto off too): the Auto button follows.
+        setTimeout(() => { if (!this.destroyed && this.isAutoScaled() !== wasAuto) this.hooks?.onScale?.(this); });
+      };
+      this.endVerticalDrag = end;
+      window.addEventListener('pointermove', move);
+      window.addEventListener('pointerup', up);
+      window.addEventListener('pointercancel', up);
+    });
+  }
+
   /** What the price scale's numbers count in the applied mode: prices (normal and log), percent, or an index of 100. */
   scaleUnit() {
     const m = this.scaleModeApplied();
@@ -1320,6 +1380,7 @@ export class ChartView {
       // One call drives the main series' scale (the right scale it lives on).
       this.main?.priceScale?.()?.setAutoScale(true);
     }
+    this.hooks?.onScale?.(this);
   }
 
   applyTheme() {
@@ -2559,6 +2620,7 @@ export class ChartView {
     for (const s of series) {
       try { s.priceScale().applyOptions({ autoScale: true }); } catch { /* series without a scale */ }
     }
+    this.hooks?.onScale?.(this);
     this.chart.timeScale().setVisibleLogicalRange({ from: Math.max(-5, n - 150), to: n + (this.futureBars || 10) });
     // The chart applies this range on its next frame, by bar number. Older bars prepended before that
     // frame would leave the view 1,000 bars back, so loadOlderNow sets it again while this is pending.

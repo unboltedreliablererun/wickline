@@ -83,7 +83,7 @@ export class BinanceAccountView {
     $('#set-history').after(box);
     const charts = $('#set-bn-charts');
     charts.checked = this.state.charts;
-    charts.addEventListener('change', () => { this.state.charts = charts.checked; store.set('binanceView', this.state); this.drawAll(); });
+    charts.addEventListener('change', () => { this.state.charts = charts.checked; store.set('binanceView', { ...store.get('binanceView', {}), charts: charts.checked }); this.drawAll(); });
     $('#set-bn-save').addEventListener('click', () => this.connect());
     for (const id of ['#set-bn-key', '#set-bn-secret']) {
       $(id).addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); this.connect(); } });

@@ -359,8 +359,77 @@ sealed class MainWindow : Form
 }
 
 /// <summary>
-/// An alert's own pop-up in the corner of the screen, above other windows; it never takes the keyboard. Windows
-/// leaves out the notifications of programs without a Start menu shortcut, so this doesn't rely on them.
+/// An alert as an ordinary Windows notification, by way of an icon in the notification area: that works without
+/// a Start menu shortcut. A click brings the app to the front. Where Windows shows none, Toast does.
+/// </summary>
+static class Alert
+{
+    static NotifyIcon icon;
+    static Action<bool> waiting; // the page's answer for the last notification, also when it's clicked late
+    static bool shown;
+
+    [DllImport("user32.dll")] static extern bool FlashWindowEx(ref FlashInfo info);
+    [DllImport("user32.dll")] static extern bool ShowWindow(IntPtr window, int command);
+    [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr window);
+    [StructLayout(LayoutKind.Sequential)] struct FlashInfo { public int Size; public IntPtr Window; public int Flags, Count, Timeout; }
+
+    static string Clip(string text, int most) { return text.Length > most ? text.Substring(0, most - 1) + "…" : text; }
+
+    static void End(bool clicked)
+    {
+        var done = waiting;
+        waiting = null;
+        if (done != null) done(clicked);
+    }
+
+    static void Front(Form window)
+    {
+        try
+        {
+            if (window.WindowState == FormWindowState.Minimized) ShowWindow(window.Handle, 9); // as it was, also maximised
+            window.TopMost = true; // above the others even where Windows doesn't let a program take the front
+            window.TopMost = false;
+            window.Activate();
+            SetForegroundWindow(window.Handle);
+        }
+        catch { }
+    }
+
+    public static void Show(Form window, string title, string body, Action<bool> done)
+    {
+        if (icon == null)
+        {
+            icon = new NotifyIcon { Icon = window.Icon, Text = Program.Name, Visible = true };
+            icon.BalloonTipShown += (s, e) => shown = true;
+            icon.BalloonTipClicked += (s, e) => { shown = true; Front(window); End(true); };
+            icon.MouseClick += (s, e) => { if (e.Button == MouseButtons.Left) Front(window); };
+            window.FormClosed += (s, e) => { icon.Visible = false; icon.Dispose(); };
+        }
+        End(false); // the one before
+        waiting = done;
+        shown = false;
+        try { icon.ShowBalloonTip(20000, Clip(title, 63), body.Trim().Length > 0 ? Clip(body, 250) : " ", ToolTipIcon.None); } catch { }
+        var check = new System.Windows.Forms.Timer { Interval = 3000 };
+        check.Tick += (s, e) =>
+        {
+            check.Dispose();
+            if (shown || waiting != done) return;
+            waiting = null;
+            Toast.Show(window, title, body, clicked => { if (clicked) Front(window); done(clicked); });
+        };
+        check.Start();
+        try
+        {
+            var f = new FlashInfo { Window = window.Handle, Flags = 2 | 12, Count = int.MaxValue }; // the taskbar button, until the window is in front
+            f.Size = Marshal.SizeOf(f);
+            if (Form.ActiveForm != window) FlashWindowEx(ref f);
+        }
+        catch { }
+    }
+}
+
+/// <summary>
+/// The app's own pop-up in the corner of the screen, for when Windows shows no notification (Alert). It never takes the keyboard.
 /// </summary>
 sealed class Toast : Form
 {
@@ -368,10 +437,6 @@ sealed class Toast : Form
     readonly Action<bool> done;
     readonly System.Windows.Forms.Timer timer = new System.Windows.Forms.Timer { Interval = 20000 };
     bool clicked;
-
-    [DllImport("user32.dll")] static extern bool FlashWindowEx(ref FlashInfo info);
-    [DllImport("user32.dll")] static extern bool ShowWindow(IntPtr window, int command);
-    [StructLayout(LayoutKind.Sequential)] struct FlashInfo { public int Size; public IntPtr Window; public int Flags, Count, Timeout; }
 
     protected override bool ShowWithoutActivation { get { return true; } }
     protected override CreateParams CreateParams
@@ -436,25 +501,11 @@ sealed class Toast : Form
 
     public static void Show(Form window, string title, string body, Action<bool> done)
     {
-        var toast = new Toast(window, title.Length > 120 ? title.Substring(0, 120) : title, body.Length > 600 ? body.Substring(0, 600) : body, clicked =>
-        {
-            if (clicked)
-            {
-                try { if (window.WindowState == FormWindowState.Minimized) ShowWindow(window.Handle, 9); window.Activate(); } catch { } // 9: back as it was, also maximised
-            }
-            done(clicked);
-        });
+        var toast = new Toast(window, title.Length > 120 ? title.Substring(0, 120) : title, body.Length > 600 ? body.Substring(0, 600) : body, done);
         open.Add(toast);
         if (open.Count > 3) open[0].Close();
         Place();
         toast.Show();
-        try
-        {
-            var f = new FlashInfo { Window = window.Handle, Flags = 2 | 12, Count = int.MaxValue }; // the taskbar button, until the window is in front
-            f.Size = Marshal.SizeOf(f);
-            if (Form.ActiveForm != window) FlashWindowEx(ref f);
-        }
-        catch { }
     }
 }
 
@@ -529,7 +580,7 @@ static class Page
                 var part = e.TryGetWebMessageAsString().Split(new[] { '\n' }, 4);
                 int number;
                 if (part.Length < 4 || part[0] != "notify" || !int.TryParse(part[1], out number)) return;
-                Toast.Show(window, part[2], part[3], clicked => { try { core.PostWebMessageAsJson("{\"id\":" + number + ",\"answer\":{\"clicked\":" + (clicked ? "true" : "false") + "}}"); } catch { } });
+                Alert.Show(window, part[2], part[3], clicked => { try { core.PostWebMessageAsJson("{\"id\":" + number + ",\"answer\":{\"clicked\":" + (clicked ? "true" : "false") + "}}"); } catch { } });
                 return;
             }
             server.Ask(e.WebMessageAsJson, answer =>

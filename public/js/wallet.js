@@ -1,0 +1,328 @@
+// The Wallet page of the desktop apps, for the Binance account connected in the settings (read only):
+// a calendar of each day's futures profit, and everything held in Spot, Earn, Futures and the other
+// wallets. desktop/binance.mjs reads the account; binance-account.js opens this page's connection to it.
+
+import { $, esc, store, fixed, formatNumber, smartDecimals } from './util.js';
+import { locale } from './i18n.js';
+
+const REFRESH_MS = 60000;
+const DUST = 1; // dollars: smaller holdings are folded away
+
+const pad = (n) => String(n).padStart(2, '0');
+const keyOf = (y, m, d) => `${y}-${pad(m + 1)}-${pad(d)}`;
+const dateOf = (key) => { const [y, m, d] = key.split('-').map(Number); return new Date(y, m - 1, d); };
+export const netOf = (c) => c.pnl + c.funding + c.fees;
+
+/** One day's coins added up: { pnl, funding, fees, net }, or null for a day without any. */
+export function dayTotal(coins) {
+  const list = Object.values(coins || {});
+  if (!list.length) return null;
+  const out = { pnl: 0, funding: 0, fees: 0 };
+  for (const c of list) for (const k of ['pnl', 'funding', 'fees']) out[k] += c[k] || 0;
+  return { ...out, net: netOf(out) };
+}
+
+/** A span of days summed up: totals, winning and losing days, the best and worst, and each coin's part (largest first). */
+export function summaryOf(days, keep = () => true) {
+  const out = { net: 0, pnl: 0, funding: 0, fees: 0, up: 0, down: 0, upSum: 0, downSum: 0, best: null, worst: null, coins: [] };
+  const coins = new Map();
+  for (const day of Object.keys(days || {}).sort()) {
+    if (!keep(day)) continue;
+    const d = dayTotal(days[day]);
+    if (!d) continue;
+    for (const k of ['net', 'pnl', 'funding', 'fees']) out[k] += d[k];
+    if (d.net > 0) { out.up++; out.upSum += d.net; } else if (d.net < 0) { out.down++; out.downSum += d.net; }
+    if (!out.best || d.net > out.best.net) out.best = { day, net: d.net };
+    if (!out.worst || d.net < out.worst.net) out.worst = { day, net: d.net };
+    for (const [s, c] of Object.entries(days[day])) {
+      const x = coins.get(s) || { symbol: s, pnl: 0, funding: 0, fees: 0, days: 0 };
+      for (const k of ['pnl', 'funding', 'fees']) x[k] += c[k] || 0;
+      x.days++;
+      coins.set(s, x);
+    }
+  }
+  out.coins = [...coins.values()].map((c) => ({ ...c, net: netOf(c) })).sort((a, b) => Math.abs(b.net) - Math.abs(a.net));
+  return out;
+}
+
+/** The weeks of a month as rows of 7 day numbers (null outside the month). first: 0 Sunday … 6 Saturday. */
+export function weeksOf(y, m, first = 0) {
+  const lead = (new Date(y, m, 1).getDay() - first + 7) % 7, n = new Date(y, m + 1, 0).getDate();
+  const cells = [...Array(lead).fill(null), ...Array.from({ length: n }, (_, i) => i + 1)];
+  while (cells.length % 7) cells.push(null);
+  return Array.from({ length: cells.length / 7 }, (_, i) => cells.slice(i * 7, i * 7 + 7));
+}
+
+const CSS_TEXT = `
+.wa-card { width: min(1060px, 100%); max-height: 88vh; }
+#wallet-modal { padding-top: 5vh; }
+.wa-head { display: flex; align-items: center; gap: 8px; }
+.wa-head .st-tabs { margin: 0 0 0 10px; }
+.wa-head .st-tabs button { font-size: 13px; }
+.wa-body { overflow-y: auto; padding: 4px 18px 18px; font-variant-numeric: tabular-nums; min-height: 320px; }
+.wa-hero { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; margin: 4px 0 14px; }
+.wa-hero b { font-size: 30px; font-weight: 650; color: var(--text-strong); }
+.wa-hero span { color: var(--muted); }
+.wa-tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 8px; margin-bottom: 14px; }
+.wa-tile { background: var(--panel-2); border-radius: 8px; padding: 9px 12px; min-width: 0; }
+.wa-tile span, .wa-tile small { display: block; color: var(--muted); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.wa-tile b { display: block; font-size: 17px; color: var(--text-strong); }
+.wa-gain, .wa-tile b.wa-gain { color: var(--up); } .wa-loss, .wa-tile b.wa-loss { color: var(--down); }
+.wa-month { display: flex; align-items: center; gap: 6px; margin-bottom: 8px; }
+.wa-month b { font-size: 15px; color: var(--text-strong); min-width: 150px; text-align: center; }
+.wa-cols { display: grid; grid-template-columns: minmax(0, 1.75fr) minmax(230px, 1fr); gap: 18px; align-items: start; }
+.wa-cal { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 4px; }
+.wa-dow { color: var(--muted); font-size: 11px; text-align: center; padding-bottom: 2px; }
+.wa-day { position: relative; aspect-ratio: 1.3; min-height: 46px; border-radius: 6px; background: var(--panel-2); padding: 5px 7px; text-align: left; display: flex; flex-direction: column; justify-content: space-between; overflow: hidden; }
+.wa-day i { font-style: normal; font-size: 11px; color: var(--muted); }
+.wa-day b { font-size: 12.5px; font-weight: 650; color: var(--text-strong); white-space: nowrap; }
+.wa-day.none { background: none; box-shadow: inset 0 0 0 1px var(--border); cursor: default; }
+.wa-day.today i { color: var(--accent-text); font-weight: 700; }
+button.wa-day:hover, .wa-day.on { box-shadow: inset 0 0 0 2px var(--text); }
+.wa-side h4, .wa-body h4 { margin: 0 0 6px; font-size: 13px; color: var(--text-strong); }
+.wa-table { width: 100%; border-collapse: collapse; }
+.wa-table th { color: var(--muted); font-weight: 500; font-size: 12px; text-align: right; padding: 4px 6px; border-bottom: 1px solid var(--border); white-space: nowrap; }
+.wa-table td { text-align: right; padding: 6px; border-bottom: 1px solid var(--border); white-space: nowrap; }
+.wa-table th:first-child, .wa-table td:first-child { text-align: left; padding-left: 0; }
+.wa-table small { color: var(--muted); }
+.wa-table button { font-weight: 650; color: var(--text-strong); padding: 0; }
+.wa-table button:hover { text-decoration: underline; }
+.wa-note { color: var(--muted); font-size: 12px; margin: 10px 0 0; }
+.wa-line { margin: 18px 0 0; position: relative; }
+.wa-line svg { display: block; width: 100%; height: 170px; touch-action: none; }
+.wa-tip { position: absolute; top: 18px; pointer-events: none; background: var(--panel); border: 1px solid var(--border); box-shadow: var(--shadow); border-radius: 6px; padding: 5px 8px; font-size: 12px; white-space: nowrap; }
+.wa-tip b { color: var(--text-strong); }
+.wa-share { height: 6px; border-radius: 3px; background: var(--panel-2); min-width: 60px; } .wa-share i { display: block; height: 100%; border-radius: 3px; background: var(--muted); }
+.wa-empty { text-align: center; color: var(--muted); padding: 60px 20px; } .wa-empty p { margin: 0 0 14px; }
+@media (max-width: 760px) { .wa-cols { grid-template-columns: minmax(0, 1fr); } .wa-day { padding: 3px 4px; } .wa-day b { font-size: 10.5px; } }
+`;
+
+const ICON = '<svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" d="M4 7.5h14.5a1.5 1.5 0 0 1 1.5 1.5v9a1.5 1.5 0 0 1-1.5 1.5h-13A1.5 1.5 0 0 1 4 18zm0 0a2 2 0 0 1 2-2h11v2M20 11.5h-4a2 2 0 0 0 0 4h4"/></svg>';
+const EYE = '<svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="1.7" d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12z"/><circle cx="12" cy="12" r="2.8" fill="none" stroke="currentColor" stroke-width="1.7"/></svg>';
+
+export class WalletPage {
+  /** api: the account's calls; ask: unwraps their answers; connected(): whether there is a key; onPick(symbol): opens a chart. */
+  constructor({ api, ask, connected, onPick }) {
+    Object.assign(this, { api, ask, connected, onPick });
+    this.tab = 'profit';
+    const now = new Date();
+    this.y = now.getFullYear();
+    this.m = now.getMonth();
+    this.day = null;
+    this.allCoins = false;
+    this.run = 0;
+    const style = document.createElement('style');
+    style.textContent = CSS_TEXT;
+    document.head.append(style);
+    const btn = document.createElement('button');
+    btn.id = 'wallet-btn';
+    btn.className = 'tb-btn icon';
+    btn.title = 'Wallet: your Binance balance and daily profit';
+    btn.setAttribute('aria-label', 'Wallet');
+    btn.innerHTML = ICON;
+    $('#settings-btn').before(btn);
+    btn.addEventListener('click', () => this.open());
+    const el = this.el = document.createElement('div');
+    el.id = 'wallet-modal';
+    el.className = 'modal';
+    el.hidden = true;
+    el.innerHTML = `<div class="modal-card wa-card" role="dialog" aria-modal="true" aria-label="Wallet" tabindex="-1">
+      <div class="modal-head wa-head"><span>Wallet</span>
+        <div class="st-tabs" role="group"><button type="button" data-tab="profit">Profit calendar</button><button type="button" data-tab="coins">My coins</button></div>
+        <span style="flex:1"></span>
+        <button type="button" class="tb-btn icon" data-do="hide" aria-label="Hide amounts">${EYE}</button>
+        <button type="button" class="close" aria-label="Close">×</button></div>
+      <div class="wa-body"></div></div>`;
+    document.body.append(el);
+    this.body = $('.wa-body', el);
+    el.addEventListener('mousedown', (e) => { if (e.target === el) this.close(); });
+    el.addEventListener('click', (e) => this.onClick(e));
+    // The app's own keys must not act behind the page.
+    document.addEventListener('keydown', (e) => {
+      if (el.hidden) return;
+      e.stopPropagation();
+      if (e.key === 'Escape') { e.preventDefault(); this.close(); return; }
+      if (e.key !== 'Tab') return;
+      const all = [...el.querySelectorAll('button:not(:disabled)')], at = all.indexOf(document.activeElement);
+      if (e.shiftKey ? at <= 0 : at === all.length - 1) { e.preventDefault(); all.at(e.shiftKey ? -1 : 0).focus(); }
+    }, true);
+    setInterval(() => { if (!el.hidden && !document.hidden) this.load(); }, REFRESH_MS + 1000);
+  }
+
+  get hidden() { return !!store.get('binanceView', {}).hideAmounts; }
+
+  open() {
+    this.el.hidden = false;
+    this.before = document.activeElement;
+    $('.wa-card', this.el).focus({ preventScroll: true });
+    this.paint();
+    this.load();
+  }
+
+  close() { this.el.hidden = true; this.before?.focus?.({ preventScroll: true }); }
+
+  /** The key was connected, replaced or removed: nothing of the earlier account stays. */
+  reset() {
+    this.run++;
+    this.held = this.earned = this.heldError = this.earnedError = this.day = null;
+    if (!this.el.hidden) { this.paint(); this.load(); }
+  }
+
+  async load() {
+    if (!this.connected()) return;
+    const run = this.run;
+    const read = async (name, call) => {
+      try { const r = await this.ask(call()); if (run === this.run) { this[name] = r; this[`${name}Error`] = null; } } catch (e) { if (run === this.run) this[`${name}Error`] = e.message; }
+      if (run === this.run && !this.el.hidden) this.paint();
+    };
+    await Promise.all([read('held', () => this.api.wallet()), read('earned', () => this.api.performance())]);
+  }
+
+  onClick(e) {
+    const b = e.target.closest('button');
+    if (!b) return;
+    if (b.classList.contains('close')) { this.close(); return; }
+    const d = b.dataset;
+    if (d.tab) this.tab = d.tab;
+    else if (d.day) this.day = this.day === d.day ? null : d.day;
+    else if (d.sym) { this.close(); this.onPick(d.sym); return; } else if (d.do === 'hide') store.set('binanceView', { ...store.get('binanceView', {}), hideAmounts: !this.hidden });
+    else if (d.do === 'dust') this.allCoins = !this.allCoins;
+    else if (d.do === 'connect') { this.close(); $('#settings-btn').click(); setTimeout(() => $('#set-binance')?.scrollIntoView({ block: 'center' }), 60); return; } else if (d.do === 'prev' || d.do === 'next') {
+      const x = new Date(this.y, this.m + (d.do === 'next' ? 1 : -1), 1);
+      this.y = x.getFullYear(); this.m = x.getMonth(); this.day = null;
+    }
+    this.paint();
+    const again = d.day ? `[data-day="${d.day}"]` : d.do ? `[data-do="${d.do}"]` : d.tab ? `[data-tab="${d.tab}"]` : null;
+    if (again) this.el.querySelector(again)?.focus({ preventScroll: true });
+  }
+
+  // --- figures ----------------------------------------------------------------------------------
+  usd(v, sign = false, d = 2) {
+    if (v == null) return '—';
+    if (this.hidden) return '••••';
+    const r = Math.abs(v) < 0.005 ? 0 : v;
+    return `${r < 0 ? '−' : sign && r > 0 ? '+' : ''}$${formatNumber(Math.abs(r), d)}`;
+  }
+
+  short(v) {
+    if (this.hidden) return v > 0 ? '+' : v < 0 ? '−' : '0';
+    const a = Math.abs(v), s = v < 0 ? '−' : '+';
+    return a < 0.005 ? '0' : `${s}${a >= 1e6 ? `${fixed(a / 1e6, 1)}M` : a >= 1e4 ? `${fixed(a / 1e3, 1)}K` : a >= 100 ? formatNumber(a, 0) : fixed(a, 2)}`;
+  }
+
+  tone(v) { return v > 0.005 ? 'wa-gain' : v < -0.005 ? 'wa-loss' : ''; }
+
+  // --- painting ---------------------------------------------------------------------------------
+  paint() {
+    for (const b of this.el.querySelectorAll('[data-tab]')) { b.classList.toggle('on', b.dataset.tab === this.tab); b.setAttribute('aria-pressed', String(b.dataset.tab === this.tab)); }
+    const eye = this.el.querySelector('[data-do="hide"]');
+    eye.classList.toggle('on', this.hidden);
+    eye.title = this.hidden ? 'Show amounts' : 'Hide amounts';
+    eye.setAttribute('aria-label', eye.title);
+    const top = this.body.scrollTop;
+    if (!this.connected()) {
+      this.body.innerHTML = '<div class="wa-empty"><p>Connect a read-only Binance key to see your balance and daily profit here.</p><button type="button" class="btn-primary" data-do="connect">Connect in settings</button></div>';
+      return;
+    }
+    this.body.innerHTML = this.tab === 'coins' ? this.coinsHtml() : this.profitHtml();
+    this.body.scrollTop = top;
+    if (this.tab === 'profit') this.wireLine();
+  }
+
+  wait(error, text) { return `<div class="wa-empty"><p>${error ? esc(error) : text}</p></div>`; }
+
+  profitHtml() {
+    const p = this.earned;
+    if (!p) return this.wait(this.earnedError, 'Reading your last 90 days from Binance…');
+    const month = `${this.y}-${pad(this.m + 1)}`, inMonth = (d) => d.startsWith(month), s = summaryOf(p.days, inMonth), today = p.today;
+    const tile = (label, value, note = '', c = '') => `<div class="wa-tile"><span>${label}</span><b class="${c}">${value}</b><small>${note}</small></div>`;
+    const dm = (k) => dateOf(k).toLocaleDateString(locale, { day: 'numeric', month: 'short' });
+    const todayNet = dayTotal(p.days[today])?.net ?? 0, played = s.up + s.down;
+    const t = dateOf(today), weekAgo = new Date(t.getFullYear(), t.getMonth(), t.getDate() - 6), from7 = keyOf(weekAgo.getFullYear(), weekAgo.getMonth(), weekAgo.getDate());
+    const week = summaryOf(p.days, (d) => d >= from7).net;
+    const first = new Intl.Locale(locale), info = first.getWeekInfo?.() ?? first.weekInfo, start = (info?.firstDay ?? 7) % 7;
+    const top = Math.max(1e-9, ...Object.keys(p.days).filter(inMonth).map((d) => Math.abs(dayTotal(p.days[d]).net)));
+    const names = Array.from({ length: 7 }, (_, i) => new Date(2023, 0, 1 + ((start + i) % 7)).toLocaleDateString(locale, { weekday: 'short' }));
+    const cells = weeksOf(this.y, this.m, start).flat().map((d) => {
+      if (!d) return '<span></span>';
+      const k = keyOf(this.y, this.m, d), x = dayTotal(p.days[k]), now = k === today ? ' today' : '';
+      if (!x) return `<div class="wa-day none${now}"><i>${d}</i></div>`;
+      const depth = Math.round(14 + 40 * Math.sqrt(Math.min(1, Math.abs(x.net) / top))), color = x.net > 0.005 ? 'up' : x.net < -0.005 ? 'down' : null;
+      return `<button type="button" class="wa-day${now}${k === this.day ? ' on' : ''}" data-day="${k}" aria-pressed="${k === this.day}" title="${esc(`${dm(k)}: ${this.usd(x.net, true)}`)}"${color ? ` style="--muted: var(--text); background: color-mix(in srgb, var(--${color}) ${depth}%, var(--panel))"` : ''}><i>${d}</i><b>${this.short(x.net)}</b></button>`;
+    }).join('');
+    const shown = this.day ? summaryOf(p.days, (d) => d === this.day) : s;
+    const title = this.day ? dateOf(this.day).toLocaleDateString(locale, { weekday: 'long', day: 'numeric', month: 'long' }) : 'By coin this month';
+    const isNow = this.y === t.getFullYear() && this.m === t.getMonth();
+    const list = shown.coins.slice(0, this.day ? 40 : 12);
+    const lines = [['Realized profit', shown.pnl], ['Funding', shown.funding], ['Trading fees', shown.fees]].map(([l, v]) => `<tr><td><small>${l}</small></td><td class="${this.tone(v)}">${this.usd(v, true)}</td></tr>`).join('');
+    return `${this.earnedError ? `<p class="wa-note">Can't refresh: ${esc(this.earnedError)}</p>` : ''}
+      <div class="wa-tiles">${tile('Today', this.usd(todayNet, true), 'so far', this.tone(todayNet))}${tile('Last 7 days', this.usd(week, true), '', this.tone(week))}
+        ${tile('This month', this.usd(s.net, true), played ? `${s.up} days up, ${s.down} down` : 'No closed trades', this.tone(s.net))}
+        ${tile('Best day', s.best && s.best.net > 0 ? this.usd(s.best.net, true) : '—', s.best && s.best.net > 0 ? dm(s.best.day) : '', 'wa-gain')}${tile('Worst day', s.worst && s.worst.net < 0 ? this.usd(s.worst.net, true) : '—', s.worst && s.worst.net < 0 ? dm(s.worst.day) : '', 'wa-loss')}
+        ${tile('Average up / down day', played ? `${s.up ? this.short(s.upSum / s.up) : '—'} / ${s.down ? this.short(s.downSum / s.down) : '—'}` : '—')}</div>
+      <div class="wa-cols"><div>
+        <div class="wa-month"><button type="button" class="tb-btn icon" data-do="prev" aria-label="Earlier month"${month <= p.from.slice(0, 7) ? ' disabled' : ''}>‹</button><b>${esc(new Date(this.y, this.m, 1).toLocaleDateString(locale, { month: 'long', year: 'numeric' }))}</b><button type="button" class="tb-btn icon" data-do="next" aria-label="Later month"${isNow ? ' disabled' : ''}>›</button></div>
+        <div class="wa-cal">${names.map((n) => `<span class="wa-dow">${esc(n)}</span>`).join('')}${cells}</div></div>
+        <div class="wa-side"><h4>${esc(title)}</h4><table class="wa-table"><tbody>${lines}<tr><td><b>Net</b></td><td><b class="${this.tone(shown.net)}">${this.usd(shown.net, true)}</b></td></tr></tbody></table>
+        ${list.length ? `<table class="wa-table" style="margin-top:12px"><thead><tr><th>Coin</th><th>Net</th></tr></thead><tbody>${list.map((c) => `<tr><td>${/^[\p{L}\p{N}_]+$/u.test(c.symbol) && c.symbol !== 'Other' ? `<button type="button" data-sym="BINANCEF:${esc(c.symbol)}" title="Open the chart">${esc(c.symbol)}</button>` : esc(c.symbol)}</td><td class="${this.tone(c.net)}">${this.usd(c.net, true)}</td></tr>`).join('')}</tbody></table>` : ''}
+        ${shown.coins.length > list.length ? `<p class="wa-note">And ${shown.coins.length - list.length} more</p>` : ''}</div></div>
+      ${this.lineHtml(p)}
+      <p class="wa-note">USDⓈ-M futures: closed trades, funding and trading fees, by your computer's date. Open positions and price changes of coins you hold aren't counted. Binance gives the last 3 months; days seen here are kept after that.</p>`;
+  }
+
+  lineHtml(p) {
+    const days = Object.keys(p.days).sort();
+    if (days.length < 2) return '';
+    let sum = 0;
+    const end = dateOf(p.today), pts = [];
+    for (let d = dateOf(days[0]); d <= end; d = new Date(d.getFullYear(), d.getMonth(), d.getDate() + 1)) {
+      const k = keyOf(d.getFullYear(), d.getMonth(), d.getDate()), net = dayTotal(p.days[k])?.net ?? 0;
+      sum += net;
+      pts.push({ k, net, sum });
+    }
+    this.points = pts;
+    const W = 1000, H = 170, lo = Math.min(0, ...pts.map((x) => x.sum)), hi = Math.max(0, ...pts.map((x) => x.sum)), span = hi - lo || 1;
+    const X = (i) => (i / Math.max(1, pts.length - 1)) * W, Y = (v) => 10 + (1 - (v - lo) / span) * (H - 20);
+    return `<div class="wa-line"><h4>Total since ${esc(dateOf(days[0]).toLocaleDateString(locale, { day: 'numeric', month: 'short', year: 'numeric' }))}: <span class="${this.tone(sum)}">${this.usd(sum, true)}</span></h4>
+      <svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" role="img" aria-label="Profit added up day by day"><line x1="0" x2="${W}" y1="${Y(0)}" y2="${Y(0)}" stroke="var(--border)" vector-effect="non-scaling-stroke"/>
+      <polyline fill="none" stroke="var(--text)" stroke-width="2" stroke-linejoin="round" vector-effect="non-scaling-stroke" points="${pts.map((x, i) => `${X(i).toFixed(1)},${Y(x.sum).toFixed(1)}`).join(' ')}"/>
+      <line class="wa-cross" y1="0" y2="${H}" stroke="var(--muted)" vector-effect="non-scaling-stroke" visibility="hidden"/></svg><div class="wa-tip" hidden></div></div>`;
+  }
+
+  wireLine() {
+    const svg = this.body.querySelector('.wa-line svg'), pts = this.points;
+    if (!svg) return;
+    const tip = this.body.querySelector('.wa-tip'), cross = svg.querySelector('.wa-cross');
+    svg.addEventListener('pointermove', (e) => {
+      const r = svg.getBoundingClientRect(), i = Math.max(0, Math.min(pts.length - 1, Math.round(((e.clientX - r.left) / r.width) * (pts.length - 1)))), x = pts[i], at = (i / Math.max(1, pts.length - 1));
+      cross.setAttribute('x1', at * 1000); cross.setAttribute('x2', at * 1000); cross.setAttribute('visibility', 'visible');
+      tip.hidden = false;
+      tip.innerHTML = `${esc(dateOf(x.k).toLocaleDateString(locale, { day: 'numeric', month: 'short' }))}: <b>${this.usd(x.sum, true)}</b> total, ${this.usd(x.net, true)} that day`;
+      tip.style.left = `${Math.max(0, Math.min(r.width - tip.offsetWidth, at * r.width + 10))}px`;
+    });
+    svg.addEventListener('pointerleave', () => { tip.hidden = true; cross.setAttribute('visibility', 'hidden'); });
+  }
+
+  coinsHtml() {
+    const h = this.held;
+    if (!h) return this.wait(this.heldError, 'Reading your wallets from Binance…');
+    const small = h.coins.filter((c) => c.value == null || Math.abs(c.value) < DUST), list = this.allCoins ? h.coins : h.coins.filter((c) => !small.includes(c));
+    const qty = (v) => (!v ? '<small>—</small>' : this.hidden ? '••••' : formatNumber(v, Math.min(8, Math.max(2, smartDecimals(v)))));
+    const apr = new Map();
+    for (const r of h.earn) { const a = apr.get(r.asset) || []; a.push(r); apr.set(r.asset, a); }
+    const earnNote = (c) => (apr.get(c.asset) || []).map((r) => `${r.kind === 'locked' ? `Locked${r.until ? ` until ${new Date(r.until).toLocaleDateString(locale, { day: 'numeric', month: 'short' })}` : ''}` : 'Flexible'}${r.apr != null ? `, ${fixed(r.apr * 100, 2)}% a year` : ''}`).join('<br>');
+    const known = h.coins.reduce((s, c) => s + Math.max(0, c.value || 0), 0) || 1;
+    const bal = Object.entries(this.earned?.balance || {}).sort(([a], [b]) => (a < b ? -1 : 1)), old = bal.length > 1 ? bal[0] : null, diff = old ? h.total - old[1] : null;
+    const other = h.places.filter((w) => !/^(spot|earn|usd.*futures)/i.test(w.name));
+    return `${this.heldError ? `<p class="wa-note">Can't refresh: ${esc(this.heldError)}</p>` : ''}
+      <div class="wa-hero"><b>${this.usd(h.total)}</b><span>${h.whole ? 'in all your Binance wallets' : 'in Spot, Earn and Futures'}${diff != null ? ` · <span class="${this.tone(diff)}">${this.usd(diff, true)}</span> since ${esc(dateOf(old[0]).toLocaleDateString(locale, { day: 'numeric', month: 'short' }))}, deposits and withdrawals included` : ''}</span></div>
+      <div class="wa-tiles">${h.places.map((w) => `<div class="wa-tile"><span>${esc(w.name.replace('Ⓢ', ''))}</span><b>${this.usd(w.value)}</b><small>${h.total > 0 ? `${fixed((w.value / h.total) * 100, 1)}%` : ''}</small></div>`).join('')}</div>
+      ${h.problems.length ? `<p class="wa-note">Binance didn't give everything: ${h.problems.map((x) => `${esc(x.part)} (${esc(x.message)})`).join('; ')}</p>` : ''}
+      <table class="wa-table"><thead><tr><th>Coin</th><th>Spot</th><th>Earn</th><th>Futures</th><th>Price</th><th>Value</th><th>Share</th></tr></thead><tbody>
+      ${list.map((c) => `<tr><td>${c.price != null && !/^(USDT|USDC|FDUSD|BUSD|USD1|BFUSD)$/.test(c.asset) && /^[\p{L}\p{N}]+$/u.test(c.asset) ? `<button type="button" data-sym="BINANCE:${esc(c.asset)}USDT" title="Open the chart">${esc(c.asset)}</button>` : `<b>${esc(c.asset)}</b>`}</td>
+        <td>${qty(c.spot)}</td><td>${qty(c.earn)}${apr.has(c.asset) ? `<br><small>${earnNote(c)}</small>` : ''}</td><td>${qty(c.futures)}</td><td>${c.price == null ? '—' : `$${formatNumber(c.price, smartDecimals(c.price))}`}</td><td><b>${this.usd(c.value)}</b></td>
+        <td><div class="wa-share" title="${fixed((Math.max(0, c.value || 0) / known) * 100, 1)}%"><i style="width:${(Math.max(0, c.value || 0) / known) * 100}%"></i></div></td></tr>`).join('') || '<tr><td colspan="7">Nothing held</td></tr>'}</tbody></table>
+      ${small.length ? `<p class="wa-note"><button type="button" class="btn-ghost" data-do="dust">${this.allCoins ? 'Hide' : 'Show'} ${small.length} small ${small.length === 1 ? 'balance' : 'balances'} (under $${DUST})</button></p>` : ''}
+      ${other.length ? `<p class="wa-note">${esc(other.map((w) => w.name).join(', '))}: only the total is shown for these, so their coins aren't in the table.</p>` : ''}`;
+  }
+}

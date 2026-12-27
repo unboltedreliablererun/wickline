@@ -32,7 +32,7 @@ import { resolveSymbols, addSymbols, bulkAddNotice } from './symbol-list.js';
 import { isFormula, formulaEditText } from './formula.js';
 import { MarketBrowser } from './market-browser.js';
 import { MARKET_GROUPS } from './markets.js';
-import { AlertManager, CONDITIONS, alertText, chime } from './alerts.js';
+import { AlertManager, CONDITIONS, alertText, chime, popUp } from './alerts.js';
 import { alertLineStyle } from './alert-line-style.js';
 import { ScriptEditor } from './script-editor.js';
 import { StrategyTester } from './strategy-tester.js';
@@ -92,6 +92,7 @@ const dot = (x, y) => `<circle cx="${x}" cy="${y}" r="2" fill="var(--bg)" ${S}/>
 const TOOL_ICONS = {
   cursor: svg(`<path d="M12 4v16M4 12h16" ${S}/>`),
   trend: svg(`<path d="M5 19L19 5" ${S}/>${dot(5, 19)}${dot(19, 5)}`),
+  infoline: svg(`<path d="M4 20L13 11" ${S}/>${dot(4, 20)}${dot(13, 11)}<rect x="13" y="3" width="8" height="5.5" rx="1" ${S}/>`),
   ray: svg(`<path d="M5 19L21 3" ${S}/>${dot(5, 19)}${dot(12, 12)}`),
   extended: svg(`<path d="M2 22L22 2" ${S}/>${dot(8, 16)}${dot(16, 8)}`),
   arrow: svg(`<path d="M5 19L18 6M11 6h7v7" ${S}/>`),
@@ -130,7 +131,7 @@ let drawingsHidden = store.get('drawingsHidden', false) === true;
 const TOOL_KEYS = { trend: 'Alt+T', hline: 'Alt+H', vline: 'Alt+V', rect: 'Alt+R', fib: 'Alt+F', channel: 'Alt+C', measure: 'Alt+M', text: 'Alt+X', avwap: 'Alt+W', vprofile: 'Alt+P', pencil: 'Alt+D', arrowUp: 'Alt+↑', arrowDown: 'Alt+↓' };
 const TOOL_GROUPS = [
   { id: 'cursor', tools: ['cursor'] },
-  { id: 'lines', tools: ['trend', 'ray', 'extended', 'arrow', 'channel'] },
+  { id: 'lines', tools: ['trend', 'infoline', 'ray', 'extended', 'arrow', 'channel'] },
   { id: 'pencil', tools: ['pencil'] },
   { id: 'levels', tools: ['hline', 'hray', 'vline', 'avwap'] },
   { id: 'volume', tools: ['vprofile'] },
@@ -266,7 +267,7 @@ function createView(state) {
     onToolChange: (x, tool) => { if (x === activeView) setToolUI(tool); },
     onPriceOnlyTool: (x, tool) => toast(t('draw.priceOnly', { tool: TOOLS[tool].label })),
     onDrawingsReveal: () => setDrawingsHidden(false),
-    onDrawingHistory: (x) => { if (x === activeView) syncDrawingHistory(); },
+    onDrawingHistory: (x) => { if (x === activeView) { syncDrawingHistory(); details.syncLayers(); } },
     onMaximize: (x) => setMaximized(maximized === x ? null : x),
     onPopout: popout,
     onSearch: (x) => { setActive(x); openSymbolSearch(x); },
@@ -1575,7 +1576,14 @@ const watchlistList = new QuoteList($('#wl-rows'), {
 });
 
 // The active chart's symbol in more detail, under the watchlist.
-const details = new SymbolDetails({ after: $('#wl-rows'), getView: () => activeView, onPick: (full) => activeView?.setSymbol(full), account: () => binanceAccount });
+const details = new SymbolDetails({ after: $('#wl-rows'), getView: () => activeView, onPick: (full) => activeView?.setSymbol(full), account: () => binanceAccount,
+  layers: { onShowDrawings: () => setDrawingsHidden(false), onAdd: () => openIndicators() } });
+
+// A click anywhere on a date field opens its calendar, not only on the small icon.
+document.addEventListener('click', (e) => {
+  const el = e.target;
+  if (el instanceof HTMLInputElement && ['date', 'month', 'datetime-local'].includes(el.type) && !el.disabled && !el.readOnly) { try { el.showPicker(); } catch { /* the field can still be typed in */ } }
+});
 // The user's own Binance trades and positions, once a key is connected (the desktop app's settings).
 const binanceAccount = new BinanceAccountView({ getViews: () => views, getView: () => activeView, onUpdate: () => details.paint() });
 
@@ -1848,9 +1856,7 @@ const alerts = new AlertManager({
     card.addEventListener('click', (e) => { if (!e.target.closest('button')) { activeView?.setSymbol(a.symbol); card.remove(); } });
     $('#alert-toasts').prepend(card);
     setTimeout(() => card.remove(), 60000);
-    if ('Notification' in window && Notification.permission === 'granted') {
-      try { new Notification(`Wickline: ${what}`, { body: a.message || t('alert.notifyBody', { price: a.triggerPrice }), tag: a.id }); } catch { /* ignore */ }
-    }
+    popUp(what, a.message || t('alert.notifyBody', { price: a.triggerPrice }), () => activeView?.setSymbol(a.symbol), a.id);
   },
   onChange: (items) => {
     for (const v of views) v.setAlerts(items);

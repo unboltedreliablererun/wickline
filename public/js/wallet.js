@@ -57,6 +57,22 @@ export function weeksOf(y, m, first = 0) {
   return Array.from({ length: cells.length / 7 }, (_, i) => cells.slice(i * 7, i * 7 + 7));
 }
 
+/**
+ * The month or year chooser that opens from a calendar's title. mode: 'month' or 'year'; y, m: what is shown;
+ * from, to: the first and last "YYYY-MM" there is anything of; note(key): a small line under a month or year.
+ */
+export function pickerHtml({ mode, y, m, from, to, note = () => '' }) {
+  const [y0, y1] = [Number(from.slice(0, 4)), Number(to.slice(0, 4))], cell = (key, label, on, off) => `<button type="button" data-pick="${key}" class="${on ? 'on' : ''}"${on ? ' aria-current="true"' : ''}${off ? ' disabled' : ''}><b>${esc(label)}</b><small>${off ? '' : note(key)}</small></button>`;
+  if (mode === 'year') {
+    const last = Math.max(y1, y0 + 11);
+    return `<div class="wa-pick" role="group" aria-label="Choose a year"><div class="wa-pick-top"><b>Choose a year</b></div><div class="wa-pick-grid">${Array.from({ length: Math.max(12, last - y0 + 1) }, (_, i) => last - Math.max(12, last - y0 + 1) + 1 + i).map((v) => cell(String(v), String(v), v === y, v < y0 || v > y1)).join('')}</div></div>`;
+  }
+  const names = Array.from({ length: 12 }, (_, i) => new Date(2023, i, 1).toLocaleDateString(locale, { month: 'short' }));
+  return `<div class="wa-pick" role="group" aria-label="Choose a month"><div class="wa-pick-top"><button type="button" class="tb-btn icon" data-pick-year="${y - 1}" aria-label="Earlier year"${y <= y0 ? ' disabled' : ''}>‹</button><button type="button" class="wa-pick-y" data-do="pick-year" title="Choose a year">${y} ▾</button><button type="button" class="tb-btn icon" data-pick-year="${y + 1}" aria-label="Later year"${y >= y1 ? ' disabled' : ''}>›</button></div>
+    <div class="wa-pick-grid">${names.map((n, i) => { const k = `${y}-${pad(i + 1)}`; return cell(k, n, i === m, k < from || k > to); }).join('')}</div>
+    <button type="button" class="btn-ghost" data-pick="${to}">Go to the latest month</button></div>`;
+}
+
 const CSS_TEXT = `
 .wa-card { width: min(1060px, 100%); max-height: 88vh; }
 #wallet-modal { padding-top: 5vh; }
@@ -76,6 +92,17 @@ const CSS_TEXT = `
 .wa-tile b { display: block; font-size: 17px; color: var(--text-strong); }
 .wa-gain, .wa-tile b.wa-gain { color: var(--up); } .wa-loss, .wa-tile b.wa-loss { color: var(--down); }
 .wa-month { display: flex; align-items: center; gap: 6px; margin-bottom: 8px; }
+.wa-month { position: relative; }
+.wa-title { min-width: 150px; padding: 5px 10px; border-radius: 6px; font-size: 15px; font-weight: 700; color: var(--text-strong); text-align: center; }
+.wa-title:hover, .wa-title[aria-expanded="true"] { background: var(--panel-2); } .wa-title::after { content: " ▾"; color: var(--muted); font-size: 12px; }
+.wa-pick { position: absolute; z-index: 5; top: calc(100% + 4px); left: 0; width: min(300px, 100%); padding: 10px; border: 1px solid var(--border); border-radius: 10px; background: var(--panel); box-shadow: var(--shadow); }
+.wa-pick-top { display: flex; align-items: center; justify-content: space-between; min-height: 32px; margin-bottom: 6px; } .wa-pick-top > b { padding-left: 6px; }
+.wa-pick-y { padding: 5px 14px; border-radius: 6px; font-size: 15px; font-weight: 700; color: var(--text-strong); } .wa-pick-y:hover { background: var(--panel-2); }
+.wa-pick-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
+.wa-pick-grid button { min-height: 48px; border-radius: 7px; background: var(--panel-2); } .wa-pick-grid button:hover:not(:disabled) { box-shadow: inset 0 0 0 2px var(--text); }
+.wa-pick-grid button b { display: block; min-width: 0; font-size: 13.5px; } .wa-pick-grid button small { display: block; font-size: 11px; color: var(--muted); }
+.wa-pick-grid button.on { box-shadow: inset 0 0 0 2px var(--accent); } .wa-pick-grid button:disabled { background: none; opacity: 0.4; }
+.wa-pick > .btn-ghost { width: 100%; margin-top: 8px; }
 .wa-month b { font-size: 15px; color: var(--text-strong); min-width: 150px; text-align: center; }
 .wa-cols { display: grid; grid-template-columns: minmax(0, 1.75fr) minmax(230px, 1fr); gap: 18px; align-items: start; }
 .wa-cal { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 4px; }
@@ -127,6 +154,7 @@ export class WalletPage {
     this.y = now.getFullYear();
     this.m = now.getMonth();
     this.day = null;
+    this.pick = null; // the chooser of the calendar's title: 'month' or 'year'
     this.allCoins = false;
     this.run = 0;
     this.unit = '$';
@@ -168,7 +196,7 @@ export class WalletPage {
     document.addEventListener('keydown', (e) => {
       if (el.hidden) return;
       e.stopPropagation();
-      if (e.key === 'Escape') { e.preventDefault(); this.close(); return; }
+      if (e.key === 'Escape') { e.preventDefault(); if (this.pick) { this.pick = null; this.paint(); this.el.querySelector('[data-do="pick"]')?.focus({ preventScroll: true }); } else this.close(); return; }
       if (e.key === 'Enter' && e.target.closest?.('.wa-form input')) { e.preventDefault(); this.body.querySelector('[data-do="ib-connect"]')?.click(); return; }
       if (e.key !== 'Tab') return;
       const all = [...el.querySelectorAll('button:not(:disabled), input, select, a[href]')].filter((x) => x.offsetParent), at = all.indexOf(document.activeElement);
@@ -213,7 +241,9 @@ export class WalletPage {
 
   onClick(e) {
     const b = e.target.closest('button');
+    if (this.pick && !e.target.closest('.wa-pick, [data-do="pick"]')) { this.pick = null; this.el.querySelector('.wa-pick')?.remove(); this.el.querySelector('[data-do="pick"]')?.setAttribute('aria-expanded', 'false'); }
     if (!b) return;
+    if (b.dataset.do === 'pick' || b.dataset.do === 'pick-year' || b.dataset.pick || b.dataset.pickYear) { this.choose(b.dataset); return; }
     if (b.classList.contains('close')) { this.close(); return; }
     const d = b.dataset;
     if (d.do?.startsWith('ib-')) { this.ibkr.act(d.do); return; }
@@ -222,6 +252,7 @@ export class WalletPage {
     if (d.account) {
       if (d.account === this.account) return;
       this.account = d.account;
+      this.pick = null;
       this.day = null;
       store.set('binanceView', { ...store.get('binanceView', {}), walletAccount: d.account });
       this.paint();
@@ -297,6 +328,22 @@ export class WalletPage {
 
   wait(error, text) { return `<div class="wa-empty"><p>${error ? esc(error) : text}</p></div>`; }
 
+  /** The chooser: opened or closed, a year or month picked. MP2's calendar has years only. */
+  choose({ do: what, pick, pickYear }) {
+    const years = this.account === 'mp2';
+    let focus = '[data-do="pick"]';
+    if (what === 'pick') { this.pick = this.pick ? null : years ? 'year' : 'month'; if (this.pick) focus = '.wa-pick .on'; } else if (what === 'pick-year') { this.pick = 'year'; focus = '.wa-pick .on'; } else if (pickYear) { this.y = Number(pickYear); this.day = null; focus = `[data-pick-year="${this.y + (this.y > this.wasYear ? 1 : -1)}"]`; } else if (years) { this.mp2.year = Number(pick); this.pick = null; } else {
+      this.day = null;
+      this.y = Number(pick.slice(0, 4));
+      if (pick.length === 4) { this.pick = 'month'; focus = '.wa-pick-grid button:not(:disabled)'; } else { this.m = Number(pick.slice(5)) - 1; this.pick = null; }
+    }
+    // A year's first or last months may be outside of what there is: the nearest one that isn't.
+    if (!years && this.range) { const k = this.month < this.range[0] ? this.range[0] : this.month > this.range[1] ? this.range[1] : this.month; this.y = Number(k.slice(0, 4)); this.m = Number(k.slice(5)) - 1; }
+    this.wasYear = this.y;
+    this.paint();
+    (this.el.querySelector(focus) || this.el.querySelector('.wa-pick button:not(:disabled)'))?.focus({ preventScroll: true });
+  }
+
   tile(label, value, note = '', c = '') { return `<div class="wa-tile"><span>${label}</span><b class="${c}">${value}</b><small>${note}</small></div>`; }
 
   dm(k) { return dateOf(k).toLocaleDateString(locale, { day: 'numeric', month: 'short' }); }
@@ -316,7 +363,12 @@ export class WalletPage {
       return `<button type="button" class="wa-day${now}${k === this.day ? ' on' : ''}" data-day="${k}" aria-pressed="${k === this.day}" title="${esc(`${this.dm(k)}: ${this.usd(x, true)}`)}"${color ? ` style="--muted: var(--text); background: color-mix(in srgb, var(--${color}) ${depth}%, var(--panel))"` : ''}><i>${d}</i><b>${this.short(x)}</b></button>`;
     }).join('');
     const isNow = this.y === t.getFullYear() && this.m === t.getMonth();
-    return `<div class="wa-month"><button type="button" class="tb-btn icon" data-do="prev" aria-label="Earlier month"${this.month <= from.slice(0, 7) ? ' disabled' : ''}>‹</button><b>${esc(new Date(this.y, this.m, 1).toLocaleDateString(locale, { month: 'long', year: 'numeric' }))}</b><button type="button" class="tb-btn icon" data-do="next" aria-label="Later month"${isNow ? ' disabled' : ''}>›</button></div>
+    this.range = [from.slice(0, 7), today.slice(0, 7)];
+    this.wasYear = this.y;
+    const totals = {};
+    if (this.pick) for (const [d, v] of Object.entries(net)) for (const k of [d.slice(0, 4), d.slice(0, 7)]) totals[k] = (totals[k] || 0) + v;
+    const picker = this.pick ? pickerHtml({ mode: this.pick, y: this.y, m: this.m, from: this.range[0], to: this.range[1], note: (k) => (k in totals ? `<span class="${this.tone(totals[k])}">${this.short(totals[k])}</span>` : '') }) : '';
+    return `<div class="wa-month"><button type="button" class="tb-btn icon" data-do="prev" aria-label="Earlier month"${this.month <= from.slice(0, 7) ? ' disabled' : ''}>‹</button><button type="button" class="wa-title" data-do="pick" aria-expanded="${!!this.pick}" title="Choose a month or year">${esc(new Date(this.y, this.m, 1).toLocaleDateString(locale, { month: 'long', year: 'numeric' }))}</button><button type="button" class="tb-btn icon" data-do="next" aria-label="Later month"${isNow ? ' disabled' : ''}>›</button>${picker}</div>
       <div class="wa-cal">${names.map((n) => `<span class="wa-dow">${esc(n)}</span>`).join('')}${cells}</div>`;
   }
 

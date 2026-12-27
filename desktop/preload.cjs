@@ -28,5 +28,7 @@ contextBridge.exposeInMainWorld('wicklineDesktop', {
     disconnect: () => ipcRenderer.invoke('ibkr:disconnect'),
     report: (again) => ipcRenderer.invoke('ibkr:report', again === true),
   },
+  // An alert's pop-up (desktop/toast.mjs): answers { clicked } once it is gone.
+  notify: (title, body) => ipcRenderer.invoke('notify', { title: String(title), body: String(body) }),
   onUpdateStatus: (fn) => { ipcRenderer.on('update:status', (_e, s) => fn(s)); },
 });

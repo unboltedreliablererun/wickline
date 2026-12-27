@@ -94,22 +94,43 @@ export class AlertManager {
   }
 }
 
-let audioCtx = null;
-/** A short two-tone chime (no audio files needed). */
-export function chime() {
+/**
+ * The alert sound: a two-tone chime, twice (no audio files needed). A new audio context each time: one kept
+ * for hours can stay silent after the PC slept or changed its speakers. → false when the browser blocks sound.
+ */
+export async function chime() {
   try {
-    audioCtx ||= new AudioContext();
-    const t = audioCtx.currentTime;
-    [[880, 0], [1320, 0.16]].forEach(([f, d]) => {
-      const o = audioCtx.createOscillator(), g = audioCtx.createGain();
+    const ctx = new AudioContext();
+    if (ctx.state !== 'running') await Promise.race([ctx.resume(), new Promise((ok) => { setTimeout(ok, 800); })]);
+    if (ctx.state !== 'running') { ctx.close(); return false; }
+    const t = ctx.currentTime + 0.15; // speakers that were asleep swallow the first moment
+    [[880, 0], [1320, 0.18], [880, 0.6], [1320, 0.78]].forEach(([f, d]) => {
+      const o = ctx.createOscillator(), g = ctx.createGain();
       o.frequency.value = f;
       o.type = 'sine';
       g.gain.setValueAtTime(0.0001, t + d);
-      g.gain.exponentialRampToValueAtTime(0.25, t + d + 0.02);
-      g.gain.exponentialRampToValueAtTime(0.0001, t + d + 0.3);
-      o.connect(g).connect(audioCtx.destination);
+      g.gain.exponentialRampToValueAtTime(0.5, t + d + 0.02);
+      g.gain.exponentialRampToValueAtTime(0.0001, t + d + 0.4);
+      o.connect(g).connect(ctx.destination);
       o.start(t + d);
-      o.stop(t + d + 0.32);
+      o.stop(t + d + 0.42);
     });
-  } catch { /* sound is optional */ }
+    setTimeout(() => ctx.close().catch(() => {}), 2500);
+    return true;
+  } catch { return false; }
+}
+
+/**
+ * Shows an alert outside the window: the desktop apps' own pop-up (desktop/toast.mjs, desktop/lite.cs), else a
+ * system notification. onClick: it was clicked. → false when nothing could be shown.
+ */
+export function popUp(title, body, onClick, tag) {
+  const own = globalThis.wicklineDesktop?.notify || globalThis.wicklineLite?.notify;
+  if (own) { own(title, body).then((r) => { if (r?.clicked) onClick?.(); }).catch(() => {}); return true; }
+  if (!('Notification' in globalThis) || Notification.permission !== 'granted') return false;
+  try {
+    const n = new Notification(`Wickline: ${title}`, { body, tag });
+    n.onclick = () => { window.focus(); onClick?.(); };
+    return true;
+  } catch { return false; }
 }

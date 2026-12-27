@@ -358,6 +358,106 @@ sealed class MainWindow : Form
     }
 }
 
+/// <summary>
+/// An alert's own pop-up in the corner of the screen, above other windows; it never takes the keyboard. Windows
+/// leaves out the notifications of programs without a Start menu shortcut, so this doesn't rely on them.
+/// </summary>
+sealed class Toast : Form
+{
+    static readonly System.Collections.Generic.List<Toast> open = new System.Collections.Generic.List<Toast>(); // the oldest first
+    readonly Action<bool> done;
+    readonly System.Windows.Forms.Timer timer = new System.Windows.Forms.Timer { Interval = 20000 };
+    bool clicked;
+
+    [DllImport("user32.dll")] static extern bool FlashWindowEx(ref FlashInfo info);
+    [DllImport("user32.dll")] static extern bool ShowWindow(IntPtr window, int command);
+    [StructLayout(LayoutKind.Sequential)] struct FlashInfo { public int Size; public IntPtr Window; public int Flags, Count, Timeout; }
+
+    protected override bool ShowWithoutActivation { get { return true; } }
+    protected override CreateParams CreateParams
+    {
+        get { var p = base.CreateParams; p.ExStyle |= 0x08000000 | 0x80 | 0x8; return p; } // no focus, not in the taskbar, on top
+    }
+
+    Toast(Form owner, string title, string body, Action<bool> done)
+    {
+        this.done = done;
+        float k;
+        using (var g = owner.CreateGraphics()) k = g.DpiX / 96f;
+        Func<int, int> px = v => (int)Math.Round(v * k);
+        AutoScaleMode = AutoScaleMode.None;
+        FormBorderStyle = FormBorderStyle.None;
+        ShowInTaskbar = false;
+        StartPosition = FormStartPosition.Manual;
+        BackColor = Color.FromArgb(29, 30, 34);
+        Text = "Wickline alert";
+        var width = px(372);
+        var y = px(9);
+        Action<string, Font, Color, bool> add = (text, font, color, wrap) =>
+        {
+            var room = new Size(width - px(18) - px(42), 0);
+            var flags = TextFormatFlags.NoPrefix | (wrap ? TextFormatFlags.WordBreak : TextFormatFlags.EndEllipsis | TextFormatFlags.SingleLine);
+            var h = TextRenderer.MeasureText(text, font, room, flags).Height;
+            var label = new Label { Text = text, Font = font, ForeColor = color, UseMnemonic = false, AutoEllipsis = !wrap, Bounds = new Rectangle(px(16), y, room.Width, h + 1), Cursor = Cursors.Hand };
+            label.Click += (s, e) => Pick();
+            Controls.Add(label);
+            y += h + px(1);
+        };
+        add("Wickline", new Font("Segoe UI", 8.25f), Color.FromArgb(156, 152, 154), false);
+        add(title, new Font("Segoe UI Semibold", 10.5f), Color.White, true);
+        foreach (var text in body.Split('\n').Where(x => x.Trim().Length > 0).Take(6)) add(text, new Font("Segoe UI", 9.5f), Color.FromArgb(217, 213, 205), false);
+        var close = new Label { Text = "×", Font = new Font("Segoe UI", 13f), ForeColor = Color.FromArgb(156, 152, 154), TextAlign = ContentAlignment.MiddleCenter, Bounds = new Rectangle(width - px(36), px(6), px(30), px(30)), Cursor = Cursors.Hand };
+        close.Click += (s, e) => Close();
+        Controls.Add(close);
+        Controls.Add(new Panel { BackColor = Color.FromArgb(255, 152, 0), Bounds = new Rectangle(0, 0, px(4), y + px(11)) });
+        ClientSize = new Size(width, y + px(11));
+        Click += (s, e) => Pick();
+        timer.Tick += (s, e) => Close();
+        timer.Start();
+    }
+
+    void Pick() { clicked = true; Close(); }
+
+    protected override void OnFormClosed(FormClosedEventArgs e)
+    {
+        base.OnFormClosed(e);
+        timer.Dispose();
+        open.Remove(this);
+        Place();
+        done(clicked);
+    }
+
+    static void Place()
+    {
+        var area = Screen.PrimaryScreen.WorkingArea;
+        var y = area.Bottom - 12;
+        for (var i = open.Count - 1; i >= 0; i--) { y -= open[i].Height; open[i].Location = new Point(area.Right - open[i].Width - 12, y); y -= 10; }
+    }
+
+    public static void Show(Form window, string title, string body, Action<bool> done)
+    {
+        var toast = new Toast(window, title.Length > 120 ? title.Substring(0, 120) : title, body.Length > 600 ? body.Substring(0, 600) : body, clicked =>
+        {
+            if (clicked)
+            {
+                try { if (window.WindowState == FormWindowState.Minimized) ShowWindow(window.Handle, 9); window.Activate(); } catch { } // 9: back as it was, also maximised
+            }
+            done(clicked);
+        });
+        open.Add(toast);
+        if (open.Count > 3) open[0].Close();
+        Place();
+        toast.Show();
+        try
+        {
+            var f = new FlashInfo { Window = window.Handle, Flags = 2 | 12, Count = int.MaxValue }; // the taskbar button, until the window is in front
+            f.Size = Marshal.SizeOf(f);
+            if (Form.ActiveForm != window) FlashWindowEx(ref f);
+        }
+        catch { }
+    }
+}
+
 /// <summary>A window's page. Everything that needs the WebView2 libraries is in here.</summary>
 static class Page
 {
@@ -374,6 +474,7 @@ static class Page
     const done = waiting.get(e.data && e.data.id);
     if (done) { waiting.delete(e.data.id); done(e.data.answer); }
   });
+  const line = (s) => String(s).replace(/[\r\n]+/g, ' ');
   const ask = (name, arg) => new Promise((done) => { waiting.set(++last, done); chrome.webview.postMessage({ id: last, name, arg }); });
   Object.defineProperty(window, 'wicklineLite', { value: Object.freeze({ binance: Object.freeze({
     status: () => ask('status'),
@@ -389,7 +490,9 @@ static class Page
     connect: (keys) => ask('ibkr:connect', { token: String(keys && keys.token || ''), query: String(keys && keys.query || '') }),
     disconnect: () => ask('ibkr:disconnect'),
     report: (again) => ask('ibkr:report', again === true),
-  }) }) });
+  }),
+    notify: (title, body) => new Promise((done) => { waiting.set(++last, done); chrome.webview.postMessage('notify\n' + last + '\n' + line(title) + '\n' + String(body)); }),
+  }) });
 })()";
 
     public static async Task Open(Form window, Server started)
@@ -397,7 +500,8 @@ static class Page
         server = started;
         origin = started.Origin;
         CoreWebView2Environment.SetLoaderDllFolderPath(Files.App);
-        environment = await CoreWebView2Environment.CreateAsync(null, Path.Combine(Files.Data, "webview"), null);
+        environment = await CoreWebView2Environment.CreateAsync(null, Path.Combine(Files.Data, "webview"),
+            new CoreWebView2EnvironmentOptions("--autoplay-policy=no-user-gesture-required"));
         var core = await Add(window);
         if (Program.Smoke != null) core.NavigationCompleted += async (s, e) => await RunSmoke(window, core, e.IsSuccess);
         core.Navigate(origin + "/");
@@ -420,6 +524,14 @@ static class Page
         core.WebMessageReceived += (s, e) =>
         {
             if (!IsApp(e.Source) || e.Source.StartsWith("blob:", StringComparison.Ordinal)) return; // only the app's own page may ask
+            if (e.WebMessageAsJson.StartsWith("\"", StringComparison.Ordinal)) // an alert: "notify", its number, title and text, a line each
+            {
+                var part = e.TryGetWebMessageAsString().Split(new[] { '\n' }, 4);
+                int number;
+                if (part.Length < 4 || part[0] != "notify" || !int.TryParse(part[1], out number)) return;
+                Toast.Show(window, part[2], part[3], clicked => { try { core.PostWebMessageAsJson("{\"id\":" + number + ",\"answer\":{\"clicked\":" + (clicked ? "true" : "false") + "}}"); } catch { } });
+                return;
+            }
             server.Ask(e.WebMessageAsJson, answer =>
             {
                 try { window.BeginInvoke((Action)(() => { try { core.PostWebMessageAsJson(answer); } catch { } })); } catch { } // the window is closed

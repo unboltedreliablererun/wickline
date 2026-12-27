@@ -6,8 +6,9 @@
 import { esc, fixed } from './util.js';
 import { locale } from './i18n.js';
 import { displayTicker } from './datafeed.js';
-import { chime } from './alerts.js';
+import { chime, popUp } from './alerts.js';
 
+const own = () => !!(globalThis.wicklineDesktop?.notify || globalThis.wicklineLite?.notify); // the desktop apps' own pop-up
 const AGAIN_MS = 3600000; // the same coin and condition at most once an hour
 const LOG = 40;
 const pct = (v) => `${v > 0 ? '+' : v < 0 ? '−' : ''}${fixed(Math.abs(v), 1)}%`;
@@ -57,6 +58,21 @@ export class AlertWatch {
     return out;
   }
 
+  /** Every coin past a level now, as check() gives them; they then count as told. */
+  current(rows, levels) {
+    const out = [], now = this.now();
+    for (const c of CONDITIONS) {
+      if (!Object.hasOwn(levels, c.id)) continue;
+      for (const r of rows) {
+        const key = `${r.s}|${c.id}`, v = c.value(r);
+        if (!this.state.get(key) || v == null) continue;
+        this.fired.set(key, now);
+        out.push({ s: r.s, id: c.id, text: c.text(v, r) });
+      }
+    }
+    return out;
+  }
+
   /** How many coins are past a level now. */
   count(id) { let n = 0; for (const [k, v] of this.state) if (v && k.endsWith(`|${id}`)) n++; return n; }
 }
@@ -90,6 +106,8 @@ export class ScreenerAlerts {
     Object.assign(this, { state, save, onPick, onSwitch, allowed });
     if (typeof state.on !== 'boolean') state.on = false;
     if (typeof state.sound !== 'boolean') state.sound = true;
+    if (typeof state.popup !== 'boolean') state.popup = true;
+    this.first = true; // after the app opened or a change here: also tell which coins are already there, once
     if (!state.use || typeof state.use !== 'object') state.use = { overbought: true };
     if (!state.levels || typeof state.levels !== 'object') state.levels = {};
     if (!Array.isArray(state.log)) state.log = [];
@@ -114,11 +132,16 @@ export class ScreenerAlerts {
     this.what = what;
     this.watched = rows.length;
     this.complete = complete;
-    if (this.on) { const found = this.watch.check(rows, this.levels(), complete); if (found.length) this.show(found); }
+    if (this.on) {
+      const found = this.watch.check(rows, this.levels(), complete), already = this.first && complete;
+      const list = already ? this.watch.current(rows, this.levels()) : found;
+      if (already) this.first = false;
+      if (list.length) this.show(list, already);
+    }
     this.paintStatus();
   }
 
-  show(found) {
+  show(found, already = false) {
     const at = Date.now(), coins = new Map(); // one line for a coin, whatever number of conditions
     for (const x of found) {
       const label = CONDITIONS.find((c) => c.id === x.id).label.toLowerCase();
@@ -129,7 +152,7 @@ export class ScreenerAlerts {
     this.save();
     this.paintLog();
     if (this.state.sound) chime();
-    const title = one ? `${list[0].name}: ${list[0].says}` : `Screener alerts: ${list.length} coins`;
+    const title = one ? `${list[0].name}: ${list[0].says}` : `${list.length} coins ${already ? 'already match your alerts' : 'match your alerts'}`;
     const card = document.createElement('div');
     card.className = 'alert-toast sca-card';
     card.innerHTML = `<b>🔔 ${esc(title)}</b>${one ? '<span>Click to open its chart</span>' : list.slice(0, 12).map((x) => `<span data-sym="${esc(x.s)}"><b>${esc(x.name)}</b> ${esc(x.says)}</span>`).join('')}${list.length > 12 ? `<span>and ${list.length - 12} more, in the Screener's alerts</span>` : ''}<button type="button" aria-label="Dismiss">×</button>`;
@@ -142,12 +165,7 @@ export class ScreenerAlerts {
     });
     document.querySelector('#alert-toasts')?.prepend(card);
     setTimeout(() => card.remove(), 120000);
-    if ('Notification' in window && Notification.permission === 'granted') {
-      try {
-        const n = new Notification(`Wickline: ${title}`, { body: one ? 'From your screener alerts' : list.slice(0, 5).map((x) => `${x.name}: ${x.says}`).join('\n') + (list.length > 5 ? `\nand ${list.length - 5} more` : ''), tag: `screener-${at}` });
-        n.onclick = () => { window.focus(); this.onPick(found[0].s); };
-      } catch { /* the card and the sound are there */ }
-    }
+    if (this.state.popup) popUp(title, one ? (already ? 'Already there when the alerts started' : 'From your screener alerts') : list.slice(0, 5).map((x) => `${x.name}: ${x.says}`).join('\n') + (list.length > 5 ? `\nand ${list.length - 5} more` : ''), () => this.onPick(found[0].s), `screener-${at}`);
   }
 
   // --- settings ---------------------------------------------------------------------------------
@@ -171,7 +189,7 @@ export class ScreenerAlerts {
     const st = this.state;
     this.box.className = `sca${this.on ? '' : ' off'}`;
     this.box.innerHTML = `<div class="sca-main"><label><input type="checkbox" data-sca="on"${this.on ? ' checked' : ''}${this.allowed ? '' : ' disabled'}><b>Alert me when a coin becomes…</b></label>
-        <label><input type="checkbox" data-sca="sound"${st.sound ? ' checked' : ''}>Sound</label><button type="button" class="btn-ghost" data-sca-do="test">Try it</button></div>
+        <label><input type="checkbox" data-sca="sound"${st.sound ? ' checked' : ''}>Sound</label><label><input type="checkbox" data-sca="popup"${st.popup ? ' checked' : ''}>Pop-up</label><button type="button" class="btn-ghost" data-sca-do="test">Try it</button></div>
       <div class="sca-list">${CONDITIONS.map((c) => `<label><input type="checkbox" data-sca-use="${c.id}"${st.use[c.id] === true ? ' checked' : ''}><b>${esc(c.label)}</b>${c.at == null ? '' : `<span class="muted">${esc(c.before)}</span><input type="number" data-sca-level="${c.id}" value="${this.level(c)}" min="${c.min}" max="${c.max}" step="any" aria-label="${esc(c.label)}: level"><span class="muted">${esc(c.after)}</span>`}</label>`).join('')}</div>
       <div><h4>Latest alerts</h4><div class="sca-log"></div></div><div style="grid-column: 1 / -1" class="sca-note" role="status"></div>`;
     this.paintLog();
@@ -191,18 +209,19 @@ export class ScreenerAlerts {
   paintStatus() {
     const el = this.open && this.box?.querySelector('.sca-note[role]');
     if (!el) return;
-    const blocked = 'Notification' in window && Notification.permission === 'denied' ? ' System notifications are blocked, so alerts only show inside the app.' : '';
+    const blocked = !own() && 'Notification' in window && Notification.permission === 'denied' ? ' System notifications are blocked, so alerts only show inside the app.' : '';
     const now = CONDITIONS.filter((c) => this.state.use[c.id] === true).map((c) => [c, this.watch.count(c.id)]).filter(([, n]) => n).map(([c, n]) => `${c.label.toLowerCase()} ${n}`);
     el.textContent = !this.allowed ? 'Alerts run in the main window.'
       : !this.on ? `Watches the exchange and filters chosen above, also while the Screener is closed. The app has to be open.${blocked}`
-        : `Watching ${this.watched ?? 0} coins (${this.what}). ${this.complete ? (now.length ? `Already there: ${now.join(', ')}. You're told about new ones.` : 'None there yet.') : 'Reading charts first: alerts start in a moment.'} Works while the app is open, also minimised.${blocked}`;
+        : `Watching ${this.watched ?? 0} coins (${this.what}). ${this.complete ? (now.length ? `There now: ${now.join(', ')}. You're told when another coin joins.` : 'None there yet.') : 'Reading charts first, a minute or two. Then you hear which coins are already there, and after that each new one.'} Works while the app is open, also minimised.${blocked}`;
   }
 
   onChange(e) {
     const d = e.target.dataset;
     if (d.sca === 'on') {
       this.state.on = e.target.checked;
-      if (this.state.on && 'Notification' in window && Notification.permission === 'default') Notification.requestPermission().then(() => this.paintStatus()).catch(() => {});
+      this.first = true;
+      if (this.state.on && !own() && 'Notification' in window && Notification.permission === 'default') Notification.requestPermission().then(() => this.paintStatus()).catch(() => {});
       this.save();
       this.watch.restart();
       this.paint();
@@ -210,7 +229,7 @@ export class ScreenerAlerts {
       this.box.querySelector('[data-sca="on"]')?.focus({ preventScroll: true });
       return;
     }
-    if (d.sca === 'sound') this.state.sound = e.target.checked;
+    if (d.sca === 'sound' || d.sca === 'popup') this.state[d.sca] = e.target.checked;
     else if (d.scaUse) this.state.use = { ...this.state.use, [d.scaUse]: e.target.checked };
     else if (d.scaLevel) {
       const c = CONDITIONS.find((x) => x.id === d.scaLevel), v = Number(e.target.value);
@@ -218,7 +237,7 @@ export class ScreenerAlerts {
       e.target.value = this.level(c);
     } else return;
     this.save();
-    if (d.sca !== 'sound') { this.watch.restart(); this.onSwitch(); }
+    if (!d.sca) { this.first = true; this.watch.restart(); this.onSwitch(); }
   }
 
   onClick(e) {
@@ -229,15 +248,17 @@ export class ScreenerAlerts {
   }
 
   async test() {
-    if ('Notification' in window && Notification.permission === 'default') await Notification.requestPermission().catch(() => {});
-    if (this.state.sound) chime();
+    if (!own() && 'Notification' in window && Notification.permission === 'default') await Notification.requestPermission().catch(() => {});
+    const heard = this.state.sound ? await chime() : null;
+    const seen = this.state.popup ? popUp('This is how an alert looks', 'It shows in this corner, also while the app is minimised', null, 'screener-test') : null;
+    const says = [heard === null ? 'Sound is off' : heard ? 'Sound played: if you heard nothing, check the volume of this app in Windows' : 'The sound was blocked: click anywhere in the app and try again',
+      seen === null ? 'pop-up is off' : seen ? 'pop-up shown' : 'the pop-up is blocked by the browser'].join('; ');
     const card = document.createElement('div');
     card.className = 'alert-toast';
-    card.innerHTML = '<b>🔔 This is how an alert looks</b><span>With a system notification too, if they are allowed</span><button type="button" aria-label="Dismiss">×</button>';
+    card.innerHTML = `<b>🔔 This is how an alert looks</b><span>${esc(says)}</span><button type="button" aria-label="Dismiss">×</button>`;
     card.addEventListener('click', () => card.remove());
     document.querySelector('#alert-toasts')?.prepend(card);
-    setTimeout(() => card.remove(), 8000);
-    if ('Notification' in window && Notification.permission === 'granted') { try { new Notification('Wickline: test alert', { body: 'Screener alerts will look like this', tag: 'screener-test' }); } catch { /* the card is there */ } }
+    setTimeout(() => card.remove(), 12000);
     this.paintStatus();
   }
 }

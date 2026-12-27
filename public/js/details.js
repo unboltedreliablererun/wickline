@@ -7,6 +7,7 @@ import { apiUrl, dataMode, serverHas } from './env.js';
 import { newsSymbol, ago } from './news.js';
 import { $, esc, store, fixed, formatNumber, formatVolume, smartDecimals } from './util.js';
 import { t, locale } from './i18n.js';
+import { LayersView, LAYERS_CSS } from './layers.js';
 
 const DAY = 86400;
 const KEEP_MS = 1800000;  // daily candles are read again after this long
@@ -90,15 +91,17 @@ const CSS_TEXT = `
 `;
 
 export class SymbolDetails {
-  /** after: the watchlist's rows; getView: the active chart; onPick: opens a symbol; account: () => the Binance account (binance-account.js), if any. */
-  constructor({ after, getView, onPick, account = () => null }) {
+  /** after: the watchlist's rows; getView: the active chart; onPick: opens a symbol; account: () => the Binance account (binance-account.js), if any; layers: what its Layers tab opens (layers.js). */
+  constructor({ after, getView, onPick, account = () => null, layers = {} }) {
     Object.assign(this, { getView, onPick, account });
     const style = document.createElement('style');
-    style.textContent = CSS_TEXT;
+    style.textContent = CSS_TEXT + LAYERS_CSS;
     document.head.append(style);
     this.el = document.createElement('div');
     this.el.className = 'sd';
-    this.el.innerHTML = `<div class="sd-grip" title="${esc(t('common.dragToResize'))}"></div><div class="sd-head"></div><div class="sd-body"></div>`;
+    this.el.innerHTML = `<div class="sd-grip" title="${esc(t('common.dragToResize'))}"></div><div class="sd-head"></div>
+      <div class="sd-tabs" role="group" aria-label="What to show"><button type="button" data-sd="details">Details</button><button type="button" data-sd="layers">Layers</button></div><div class="sd-body"></div>`;
+    this.layers = new LayersView({ getView, ...layers });
     after.after(this.el);
     this.head = this.el.querySelector('.sd-head');
     this.body = this.el.querySelector('.sd-body');
@@ -108,7 +111,16 @@ export class SymbolDetails {
     this.stream = new QuoteStream((full, q) => { if (full === this.symbol) { this.quote = q; this.paint(); } });
     this.visible = false;
     this.head.addEventListener('click', (e) => { if (e.target.closest('button')) this.toggle(); });
-    this.body.addEventListener('click', (e) => { const p = e.target.closest('[data-acc-sym]'); if (p) this.onPick?.(p.dataset.accSym); });
+    this.el.querySelector('.sd-tabs').addEventListener('click', (e) => {
+      const tab = e.target.closest('[data-sd]')?.dataset.sd;
+      if (!tab || tab === this.state.tab) return;
+      this.state.tab = tab;
+      store.set('details', this.state);
+      this.html = null;
+      this.body.scrollTop = 0;
+      this.paint();
+    });
+    this.body.addEventListener('click', (e) => { if (this.layers.click(e)) { this.syncLayers(); return; } const p = e.target.closest('[data-acc-sym]'); if (p) this.onPick?.(p.dataset.accSym); });
     const grip = this.el.querySelector('.sd-grip');
     grip.addEventListener('pointerdown', (e) => {
       e.preventDefault();
@@ -128,6 +140,25 @@ export class SymbolDetails {
     if (keep) this.state.height = height;
     this.el.classList.toggle('closed', !this.state.open);
     this.el.style.height = this.state.open ? `min(${height}px, calc(100% - 200px))` : 'auto';
+  }
+
+  get onLayers() { return this.state.tab === 'layers'; }
+
+  /** Something was drawn, changed or selected on the chart: once per frame is enough. */
+  syncLayers() {
+    this.soon ||= requestAnimationFrame(() => { this.soon = null; this.paint(); });
+  }
+
+  /** The Layers tab. A focused button keeps the focus while the list is made anew. */
+  paintLayers() {
+    const html = this.layers.html();
+    if (html === this.html) return;
+    const f = this.body.contains(document.activeElement) ? document.activeElement : null, row = f?.closest('[data-drawing], [data-ind]'), at = this.body.scrollTop;
+    const find = f?.dataset.ly && `${row ? (row.dataset.drawing ? `[data-drawing="${CSS.escape(row.dataset.drawing)}"] ` : `[data-ind="${CSS.escape(row.dataset.ind)}"] `) : ''}[data-ly="${f.dataset.ly}"]`;
+    this.html = html;
+    this.body.innerHTML = html;
+    this.body.scrollTop = at;
+    if (find) this.body.querySelector(find)?.focus({ preventScroll: true });
   }
 
   toggle() {
@@ -210,6 +241,14 @@ export class SymbolDetails {
   paint() {
     const s = this.symbol;
     if (!s || !this.visible || !this.state.open) return;
+    const n = this.layers.count(), says = n ? `Layers (${n})` : 'Layers';
+    for (const b of this.el.querySelectorAll('[data-sd]')) {
+      const on = (b.dataset.sd === 'layers') === this.onLayers;
+      b.classList.toggle('on', on);
+      b.setAttribute('aria-pressed', String(on));
+      if (b.dataset.sd === 'layers' && b.textContent !== says) b.textContent = says;
+    }
+    if (this.onLayers) { this.paintLayers(); return; }
     const d = this.cache.get(s), view = this.getView(), live = view?.state.symbol === s && !view.replay ? view.lastBar?.close : null;
     const bars = d?.bars || [], today = bars.at(-1), prev = bars.at(-2);
     const price = live ?? this.quote?.price ?? today?.close ?? null;

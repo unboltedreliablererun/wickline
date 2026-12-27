@@ -1,4 +1,5 @@
-// The user's own Binance account, read only: open futures positions, balances and past trades.
+// The user's own Binance account, read only: open futures positions, balances, past trades, and the
+// wallet page (what is held where, and the profit of each day).
 //
 //  - The key lives in this process. It's never given back to the page, never goes through the built-in
 //    server (other websites can reach that one) and is sent only to Binance, to sign the requests.
@@ -7,7 +8,7 @@
 //  - A key that can trade, transfer or withdraw is refused, and only the GET requests in PATHS exist here:
 //    there is no code that places, changes or cancels anything.
 
-import { createHmac } from 'node:crypto';
+import { createHash, createHmac } from 'node:crypto';
 import { readFileSync, writeFileSync, renameSync, rmSync, mkdirSync } from 'node:fs';
 import path from 'node:path';
 
@@ -21,6 +22,10 @@ const PATHS = Object.freeze({
   futuresAccount: [FUTURES, '/fapi/v3/account'],
   futuresPositions: [FUTURES, '/fapi/v3/positionRisk'],
   futuresTrades: [FUTURES, '/fapi/v1/userTrades'],
+  futuresIncome: [FUTURES, '/fapi/v1/income'],
+  wallets: [SPOT, '/sapi/v1/asset/wallet/balance'],
+  earnFlexible: [SPOT, '/sapi/v1/simple-earn/flexible/position'],
+  earnLocked: [SPOT, '/sapi/v1/simple-earn/locked/position'],
 });
 const TIME = new Map([[SPOT, '/api/v3/time'], [FUTURES, '/fapi/v1/time']]);
 // What a key may be able to do and still count as read only; any other permission that is on, known here or not, refuses it.
@@ -28,7 +33,16 @@ const HARMLESS = new Set(['enableReading', 'enableFixReadOnly']);
 const POWERS = { enableWithdrawals: 'withdraw', enableInternalTransfer: 'transfer', permitsUniversalTransfer: 'transfer', enableSpotAndMarginTrading: 'trade spot',
   enableMargin: 'use margin', enableFutures: 'trade futures', enableVanillaOptions: 'trade options', enablePortfolioMarginTrading: 'trade portfolio margin', enableFixApiTrade: 'trade (FIX)' };
 
-const WEEK = 7 * 86400000;
+const DAY = 86400000;
+const WEEK = 7 * DAY;
+const INCOME_DAYS = 89;       // Binance lists futures income of the last 3 months
+// What counts as a day's profit. Everything else in the list (transfers between wallets, conversions) is no profit.
+const INCOME = { REALIZED_PNL: 'pnl', INSURANCE_CLEAR: 'pnl', FUNDING_FEE: 'funding', COMMISSION: 'fees', COMMISSION_REBATE: 'fees', API_REBATE: 'fees', REFERRAL_KICKBACK: 'fees' };
+const DOLLARS = new Set(['USDT', 'USDC', 'FDUSD', 'BUSD', 'TUSD', 'USDP', 'DAI', 'USD1', 'BFUSD', 'USD', 'LDUSDT', 'RWUSD']);
+const pad = (n) => String(n).padStart(2, '0');
+/** A moment's day on this computer's calendar: "2026-12-27". */
+export const dayOf = (ms) => { const d = new Date(ms); return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`; };
+const startOfDay = (ms, back = 0) => { const d = new Date(ms); return new Date(d.getFullYear(), d.getMonth(), d.getDate() - back).getTime(); };
 const WEEKS = 13;             // futures trades go back about 90 days, a week per request (Binance's limit)
 const SYMBOL = /^(BINANCE|BINANCEF):([\p{L}\p{N}_]{2,40})$/u;
 const fail = (code, message) => Object.assign(new Error(message), { code });
@@ -51,6 +65,10 @@ export class BinanceAccount {
     this.waitUntil = 0;
     this.trades = new Map();
     this.spot = null;
+    this.held = null;
+    this.prices = null;
+    this.earned = null;
+    this.id = null;
   }
 
   load() {
@@ -97,8 +115,10 @@ export class BinanceAccount {
     this.keys = null;
     this.kept = false;
     this.lost = false;
+    this.past = null;
     this.reset();
-    for (const f of [this.file, `${this.file}.tmp`]) rmSync(f, { force: true });
+    const history = this.historyFile();
+    for (const f of [this.file, `${this.file}.tmp`, history, `${history}.tmp`]) rmSync(f, { force: true });
     return this.status();
   }
 
@@ -202,6 +222,162 @@ export class BinanceAccount {
     }
     entry.upTo = end - 60000; // a minute again next time: a trade can be listed late
   }
+
+  // --- the wallet page --------------------------------------------------------------------------
+  /** Everything held, in dollars, read at most once a minute. A part Binance refuses is named in `problems`, the rest still shows. */
+  async wallet() {
+    if (!this.keys) throw fail('none', 'No key is connected');
+    if (this.held && this.now() - this.held.t < 60000) return this.held.p;
+    const held = { t: this.now(), p: this.readWallet() };
+    this.held = held;
+    held.p.catch(() => { if (this.held === held) this.held = null; });
+    return held.p;
+  }
+
+  async readWallet() {
+    const gen = this.gen, problems = [];
+    const part = (name, p) => p.catch((e) => { problems.push({ part: name, message: e.code ? e.message : 'Unexpected answer' }); return null; });
+    const usd = await this.priceList();
+    const [spot, futures, flexible, locked, wallets] = await Promise.all([
+      part('Spot', this.get('spotAccount', { omitZeroBalances: 'true' })), part('Futures', this.get('futuresAccount')),
+      part('Earn (flexible)', this.allRows('earnFlexible')), part('Earn (locked)', this.allRows('earnLocked')), part('Wallet totals', this.get('wallets')),
+    ]);
+    if (!spot && !futures && !wallets) throw fail('api', problems[0].message);
+    const coins = new Map();
+    const add = (asset, place, qty) => {
+      if (!qty) return;
+      const c = coins.get(asset) || { asset, spot: 0, earn: 0, futures: 0 };
+      c[place] += qty;
+      coins.set(asset, c);
+    };
+    for (const b of spot?.balances || []) {
+      const asset = String(b.asset), qty = (num(b.free) || 0) + (num(b.locked) || 0), inner = asset.slice(2);
+      // LDBNB in the spot list is BNB in flexible Earn, which the Earn list has too (LDO is a coin of its own: it has a price).
+      const receipt = asset.startsWith('LD') && inner && (asset === 'LDUSDT' || usd(asset) == null) && usd(inner) != null;
+      if (!receipt) add(asset, 'spot', qty); else if (!flexible) add(inner, 'earn', qty);
+    }
+    const earn = [
+      ...(flexible || []).map((r) => ({ asset: String(r.asset), qty: num(r.totalAmount) || 0, apr: num(r.latestAnnualPercentageRate), kind: 'flexible', until: null })),
+      ...(locked || []).map((r) => ({ asset: String(r.asset), qty: num(r.amount) || 0, apr: num(r.apy ?? r.APY), kind: 'locked', until: num(r.redeemDate ?? r.deliverDate) || null })),
+    ].filter((r) => r.qty > 0);
+    for (const r of earn) add(r.asset, 'earn', r.qty);
+    for (const a of futures?.assets || []) add(String(a.asset), 'futures', num(a.marginBalance ?? a.walletBalance) || 0);
+    const list = [...coins.values()].map((c) => { const price = usd(c.asset), qty = c.spot + c.earn + c.futures; return { ...c, qty, price, value: price == null ? null : qty * price }; })
+      .sort((a, b) => (b.value ?? -1) - (a.value ?? -1));
+    const btc = usd('BTC'), sum = (f) => list.reduce((s, c) => s + f(c) * (c.price || 0), 0);
+    let places = (Array.isArray(wallets) ? wallets : []).map((w) => ({ name: String(w.walletName), value: (num(w.balance) || 0) * (btc || 0) })).filter((w) => Math.abs(w.value) >= 0.01);
+    const whole = !!wallets && btc != null;
+    if (!whole) places = [{ name: 'Spot', value: sum((c) => c.spot) }, { name: 'Earn', value: sum((c) => c.earn) }, { name: 'USDⓈ-M Futures', value: sum((c) => c.futures) }].filter((w) => w.value);
+    places.sort((a, b) => b.value - a.value);
+    if (gen !== this.gen) throw fail('none', 'The key was changed');
+    const total = places.reduce((s, w) => s + w.value, 0);
+    if (spot?.uid || !this.id) this.id = this.idOf(spot);
+    // Each day's last seen total, for the balance line. Only complete ones: a missing part would look like a loss.
+    if (whole && total > 0) { const h = this.history(); h.balance[dayOf(this.now())] = Math.round(total * 100) / 100; this.saveHistory(); }
+    return { t: this.now(), total, whole, places, coins: list, earn, problems };
+  }
+
+  /** Every page of a list that comes 100 rows at a time. */
+  async allRows(name) {
+    const out = [];
+    for (let current = 1; current <= 20; current++) {
+      const r = await this.get(name, { current: String(current), size: '100' });
+      out.push(...(r.rows || []));
+      if ((r.rows || []).length < 100 || out.length >= num(r.total)) break;
+    }
+    return out;
+  }
+
+  /** asset → its price in dollars, or null. From the public price list: no key is sent. */
+  async priceList() {
+    if (!this.prices || this.now() - this.prices.t > 60000) {
+      let list = null;
+      for (const host of SPOT) {
+        try {
+          const r = await this.fetchFn(`${host}/api/v3/ticker/price`, { signal: AbortSignal.timeout(12000) });
+          if (r.ok) { list = await r.json(); break; }
+        } catch { /* the next host */ }
+      }
+      if (!Array.isArray(list)) throw fail('network', "Can't reach Binance. Your network or internet provider may block it");
+      this.prices = { t: this.now(), map: new Map(list.map((p) => [p.symbol, num(p.price)])) };
+    }
+    const m = this.prices.map;
+    return (asset) => {
+      if (asset === 'USDT') return 1;
+      for (const q of ['USDT', 'USDC', 'FDUSD']) if (m.get(asset + q) > 0) return m.get(asset + q);
+      if (DOLLARS.has(asset)) return 1;
+      if (m.get(`USDT${asset}`) > 0) return 1 / m.get(`USDT${asset}`); // currencies: USDTTRY
+      return m.get(`${asset}BTC`) > 0 && m.get('BTCUSDT') > 0 ? m.get(`${asset}BTC`) * m.get('BTCUSDT') : null;
+    };
+  }
+
+  /** { days: { "2026-12-27": { ETHUSDT: { pnl, funding, fees } } }, balance: { day: dollars }, from }: futures profit by day, on this computer's calendar. */
+  async performance() {
+    if (!this.keys) throw fail('none', 'No key is connected');
+    if (this.earned && this.now() - this.earned.t < 60000) return this.earned.p;
+    const earned = { t: this.now(), p: this.readPerformance() };
+    this.earned = earned;
+    earned.p.catch(() => { if (this.earned === earned) this.earned = null; });
+    return earned.p;
+  }
+
+  async readPerformance() {
+    const gen = this.gen, usd = await this.priceList();
+    if (!this.id) this.id = this.idOf(await this.get('spotAccount', { omitZeroBalances: 'true' }).catch(() => null));
+    if (gen !== this.gen) throw fail('none', 'The key was changed');
+    const h = this.history(), now = this.now(), oldest = startOfDay(now, INCOME_DAYS);
+    // The day of the last reading and the one before it are read again in full; earlier ones are final.
+    const start = h.upTo ? Math.max(oldest, startOfDay(h.upTo, 1)) : oldest;
+    const rows = new Map();
+    for (let from = start; from < now; from += WEEK) await this.income(from, Math.min(now, from + WEEK - 1), rows);
+    if (gen !== this.gen) throw fail('none', 'The key was changed');
+    const first = dayOf(start);
+    for (const d of Object.keys(h.days)) if (d >= first) delete h.days[d];
+    for (const r of rows.values()) {
+      const kind = INCOME[r.incomeType], v = (num(r.income) || 0) * (usd(String(r.asset)) ?? 0);
+      if (!kind || !v) continue;
+      const day = (h.days[dayOf(r.time)] ||= {}), c = (day[r.symbol || 'Other'] ||= { pnl: 0, funding: 0, fees: 0 });
+      c[kind] += v;
+    }
+    h.upTo = now;
+    h.from ||= first;
+    this.saveHistory();
+    return { t: now, today: dayOf(now), from: h.from, days: h.days, balance: h.balance };
+  }
+
+  /** The futures income between two moments. A full answer may have left some out: its span is halved until none is. */
+  async income(from, to, rows) {
+    const list = await this.get('futuresIncome', { startTime: String(from), endTime: String(to), limit: '1000' });
+    if (list.length >= 1000 && to - from > 1000) {
+      const mid = Math.floor((from + to) / 2);
+      await this.income(from, mid, rows);
+      await this.income(mid + 1, to, rows);
+      return;
+    }
+    for (const r of list) rows.set([r.tranId, r.incomeType, r.asset, r.symbol, r.time, r.tradeId, r.income].join('|'), r);
+  }
+
+  // The days older than Binance lists them, kept on this computer, encrypted like the key and apart for each account.
+  idOf(spot) { return createHash('sha256').update(spot?.uid ? `uid ${spot.uid}` : `key ${this.keys.key}`).digest('hex').slice(0, 24); }
+
+  historyFile() { return path.join(path.dirname(this.file), 'binance-wallet.json'); }
+
+  history() {
+    if (!this.past) {
+      this.past = {};
+      try { this.past = JSON.parse(this.crypt.decrypt(Buffer.from(JSON.parse(readFileSync(this.historyFile(), 'utf8')).data, 'base64'))) || {}; } catch { /* none yet, or another computer's */ }
+    }
+    return (this.past[this.id] ||= { days: {}, balance: {}, upTo: null, from: null });
+  }
+
+  saveHistory() {
+    if (!this.kept) return; // the key isn't kept either
+    try {
+      const f = this.historyFile();
+      writeFileSync(`${f}.tmp`, JSON.stringify({ data: this.crypt.encrypt(JSON.stringify(this.past)).toString('base64') }), { mode: 0o600 });
+      renameSync(`${f}.tmp`, f);
+    } catch { /* read again from Binance the next time */ }
+  }
 }
 
 /** Connects the page's calls (desktop/preload.cjs) to the account. Only the app's own page may ask. */
@@ -224,5 +400,7 @@ export function setupBinance({ ipcMain, isAppUrl, safeStorage, dir }) {
   handle('binance:disconnect', () => account.disconnect());
   handle('binance:overview', () => account.overview());
   handle('binance:trades', (symbol) => account.tradesOf(symbol));
+  handle('binance:wallet', () => account.wallet());
+  handle('binance:performance', () => account.performance());
   return account;
 }

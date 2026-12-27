@@ -17,6 +17,8 @@ contextBridge.exposeInMainWorld('wicklineDesktop', {
     disconnect: () => ipcRenderer.invoke('binance:disconnect'),
     overview: () => ipcRenderer.invoke('binance:overview'),
     trades: (symbol) => ipcRenderer.invoke('binance:trades', String(symbol)),
+    wallet: () => ipcRenderer.invoke('binance:wallet'),
+    performance: () => ipcRenderer.invoke('binance:performance'),
   },
   onUpdateStatus: (fn) => { ipcRenderer.on('update:status', (_e, s) => fn(s)); },
 });

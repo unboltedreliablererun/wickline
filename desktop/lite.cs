@@ -381,6 +381,8 @@ static class Page
     disconnect: () => ask('disconnect'),
     overview: () => ask('overview'),
     trades: (symbol) => ask('trades', String(symbol)),
+    wallet: () => ask('wallet'),
+    performance: () => ask('performance'),
   }) }) });
 })()";
 

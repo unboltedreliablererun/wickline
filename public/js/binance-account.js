@@ -8,6 +8,7 @@ import { displayTicker, parseSymbol } from './datafeed.js';
 import { $, esc, store, fixed, formatNumber, smartDecimals } from './util.js';
 import { locale } from './i18n.js';
 import { askConfirm } from './confirm-dialog.js';
+import { WalletPage } from './wallet.js';
 
 const api = globalThis.window?.wicklineDesktop?.binance || globalThis.window?.wicklineLite?.binance; // full app, Lite (desktop/lite.cs)
 const OVERVIEW_MS = 15000, TRADES_MS = 60000;
@@ -50,7 +51,7 @@ const cls = (v) => (v > 0 ? 'up' : v < 0 ? 'down' : '');
 
 export class BinanceAccountView {
   /** getViews: the charts; getView: the active one; onUpdate: the details have something new to show. */
-  constructor({ getViews, getView, onUpdate }) {
+  constructor({ getViews, getView, onUpdate, onPick }) {
     Object.assign(this, { getViews, getView, onUpdate });
     this.on = !!api;
     this.state = { charts: true, ...store.get('binanceView', {}) };
@@ -60,6 +61,7 @@ export class BinanceAccountView {
     this.drawn = new WeakMap(); // chart → what's on it
     if (!this.on) return;
     this.buildSettings();
+    this.wallet = new WalletPage({ api, ask, connected: () => this.connected, onPick: onPick || ((full) => getView()?.setSymbol(full)) });
     this.refreshStatus();
     setInterval(() => { if (!document.hidden) this.tick(); }, 1000);
   }
@@ -87,7 +89,7 @@ export class BinanceAccountView {
       $(id).addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); this.connect(); } });
     }
     $('#set-bn-remove').addEventListener('click', async () => {
-      if (!await askConfirm('Remove your Binance key from this computer? To switch the key off completely, also delete it in Binance.', { ok: 'Remove key' })) return;
+      if (!await askConfirm('Remove your Binance key and the wallet history kept on this computer? To switch the key off completely, also delete it in Binance.', { ok: 'Remove key' })) return;
       try { this.setStatus(await ask(api.disconnect())); this.say('Key removed'); } catch (e) { this.say(e.message, 'down'); }
     });
   }
@@ -111,6 +113,7 @@ export class BinanceAccountView {
     this.overview = null;
     this.overviewAt = 0;
     this.trades.clear();
+    this.wallet?.reset();
     $('#set-bn-remove').hidden = !s.connected;
     $('#set-bn-save').textContent = s.connected ? 'Replace key' : 'Connect';
     this.say(s.connected ? `Connected: ${s.key}${s.kept ? '' : ' (until the app closes: this computer has no safe place to keep it)'}` : '', s.connected ? 'up' : '');

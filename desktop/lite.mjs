@@ -2,7 +2,8 @@
 //   node lite.mjs <data folder>
 // It prints "WICKLINE <port>" once it listens, and stops when the window that started it is gone.
 //
-// It also holds the user's Binance account, read only (desktop/binance.mjs, the same as in the full app).
+// It also holds the user's Binance account and Interactive Brokers reports, read only (desktop/binance.mjs
+// and lib/ibkr.mjs, the same as in the full app).
 // The page's questions come in through the window, never through the server, which other programs can reach:
 //   in:   LOCK <base64>                      first: the key that encrypts the saved Binance key (empty: none)
 //         <number> {"id":…,"name":…,"arg":…}  a question of the page
@@ -10,6 +11,7 @@
 import { createCipheriv, createDecipheriv, randomBytes } from 'node:crypto';
 import path from 'node:path';
 import { startServer } from '../server.mjs';
+import { setupIbkr } from '../lib/ibkr.mjs';
 import { setupBinance } from './binance.mjs';
 
 const dataDir = process.argv[2] || null;
@@ -19,7 +21,7 @@ const FIRST = 41673;
 
 const questions = new Map(); // name → handler
 function openAccount(lock) {
-  setupBinance({
+  const app = {
     ipcMain: { handle: (name, fn) => questions.set(name, fn) },
     isAppUrl: () => true, // the window passes on only what its own page asks (lite.cs)
     dir: path.dirname(dataDir),
@@ -35,7 +37,9 @@ function openAccount(lock) {
         return d.update(b.subarray(12, -16), undefined, 'utf8') + d.final('utf8');
       },
     },
-  });
+  };
+  setupBinance(app);
+  setupIbkr(app);
 }
 
 async function onLine(line) {
@@ -43,7 +47,7 @@ async function onLine(line) {
   const space = line.indexOf(' ');
   let q;
   try { q = JSON.parse(line.slice(space + 1)); } catch { return; }
-  const fn = questions.get(`binance:${q?.name}`);
+  const name = String(q?.name), fn = questions.get(name.includes(':') ? name : `binance:${name}`);
   const answer = fn ? await fn({}, q.arg) : { error: 'Not available', code: 'other' };
   process.stdout.write(`BINANCE ${line.slice(0, space)} ${JSON.stringify({ id: q?.id, answer })}\n`);
 }

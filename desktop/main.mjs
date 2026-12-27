@@ -11,6 +11,7 @@ import { startServer } from '../server.mjs';
 import { setupProxy } from './proxy.mjs';
 import { setupUpdater } from './updater.mjs';
 import { setupBinance } from './binance.mjs';
+import { setupIbkr } from '../lib/ibkr.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ICON = path.join(HERE, '..', 'build', 'icon.png');
@@ -257,6 +258,8 @@ app.whenReady().then(async () => {
   try { setupUpdater({ ipcMain, isAppUrl, getWindow: () => mainWindow }); } catch (e) { console.error('Updater:', e); }
   // The user's own Binance account, read only, once they connect a key in the settings: desktop/binance.mjs.
   try { setupBinance({ ipcMain, isAppUrl, safeStorage, dir: app.getPath('userData') }); } catch (e) { console.error('Binance account:', e?.message); }
+  // And their Interactive Brokers reports, for the Wallet page: lib/ibkr.mjs.
+  try { setupIbkr({ ipcMain, isAppUrl, safeStorage, dir: app.getPath('userData') }); } catch (e) { console.error('IBKR account:', e?.message); }
   mainWindow = createMainWindow();
 }).catch(async (e) => {
   await showStartError(e);

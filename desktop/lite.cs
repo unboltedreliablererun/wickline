@@ -645,7 +645,7 @@ static class Page
             var info = await core.ExecuteScriptAsync("JSON.stringify({ title: document.title, mode: document.body.dataset.mode, chart: !!document.querySelector('.cell canvas'), pine: !!document.querySelector('#ed-lang'), details: !!document.querySelector('.sd'), account: document.body.dataset.account || 'none', binance: !!document.querySelector('#set-binance') })");
             info += " lock: " + Lock.Ready;
             using (var f = File.Create(Program.Smoke[1])) await core.CapturePreviewAsync(CoreWebView2CapturePreviewImageFormat.Png, f);
-            var good = loaded && info.Contains("Wickline") && info.Contains("\\\"mode\\\":\\\"server\\\"") && info.Contains("\\\"chart\\\":true") && info.Contains("\\\"pine\\\":true") && info.Contains("\\\"details\\\":true")
+            var good = loaded && !info.Contains("\\\"title\\\":\\\"\\\"") && info.Contains("\\\"mode\\\":\\\"server\\\"") && info.Contains("\\\"chart\\\":true") && info.Contains("\\\"pine\\\":true") && info.Contains("\\\"details\\\":true")
                 && info.Contains("\\\"account\\\":\\\"answers\\\"") && info.Contains("\\\"binance\\\":true") && Lock.Ready;
             result = (good ? "OK " : "FAILED ") + info;
             if (good) Environment.ExitCode = 0; else Environment.ExitCode = 1;

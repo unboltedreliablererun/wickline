@@ -365,7 +365,7 @@ static class Page
     static string origin;
     static Server server;
 
-    // What the page finds as window.wicklineLite (public/js/binance-account.js): the Binance account.
+    // What the page finds as window.wicklineLite (public/js/binance-account.js, wallet-ibkr.js): the user's accounts.
     const string Bridge = @"(() => {
   if (window !== window.top || location.origin !== 'ORIGIN' || !window.chrome || !chrome.webview) return;
   const waiting = new Map();
@@ -383,6 +383,11 @@ static class Page
     trades: (symbol) => ask('trades', String(symbol)),
     wallet: () => ask('wallet'),
     performance: () => ask('performance'),
+  }), ibkr: Object.freeze({
+    status: () => ask('ibkr:status'),
+    connect: (keys) => ask('ibkr:connect', { token: String(keys && keys.token || ''), query: String(keys && keys.query || '') }),
+    disconnect: () => ask('ibkr:disconnect'),
+    report: (again) => ask('ibkr:report', again === true),
   }) }) });
 })()";
 

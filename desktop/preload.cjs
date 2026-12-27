@@ -20,5 +20,12 @@ contextBridge.exposeInMainWorld('wicklineDesktop', {
     wallet: () => ipcRenderer.invoke('binance:wallet'),
     performance: () => ipcRenderer.invoke('binance:performance'),
   },
+  // Interactive Brokers reports, read only (lib/ibkr.mjs): the page can hand over a token but never read it back.
+  ibkr: {
+    status: () => ipcRenderer.invoke('ibkr:status'),
+    connect: (keys) => ipcRenderer.invoke('ibkr:connect', { token: String(keys?.token || ''), query: String(keys?.query || '') }),
+    disconnect: () => ipcRenderer.invoke('ibkr:disconnect'),
+    report: (again) => ipcRenderer.invoke('ibkr:report', again === true),
+  },
   onUpdateStatus: (fn) => { ipcRenderer.on('update:status', (_e, s) => fn(s)); },
 });

@@ -1,16 +1,17 @@
-// The Wallet page of the desktop apps, for the Binance account connected in the settings (read only):
-// a calendar of each day's futures profit, and everything held in Spot, Earn, Futures and the other
+// The Wallet page of the desktop apps, for the Binance account connected in the settings and the
+// Interactive Brokers reports connected here (wallet-ibkr.js), both read only. For Binance: a calendar of each day's futures profit, and everything held in Spot, Earn, Futures and the other
 // wallets. desktop/binance.mjs reads the account; binance-account.js opens this page's connection to it.
 
 import { $, esc, store, fixed, formatNumber, smartDecimals } from './util.js';
 import { locale } from './i18n.js';
+import { IbkrView } from './wallet-ibkr.js';
 
 const REFRESH_MS = 60000;
 const DUST = 1; // dollars: smaller holdings are folded away
 
 const pad = (n) => String(n).padStart(2, '0');
-const keyOf = (y, m, d) => `${y}-${pad(m + 1)}-${pad(d)}`;
-const dateOf = (key) => { const [y, m, d] = key.split('-').map(Number); return new Date(y, m - 1, d); };
+export const keyOf = (y, m, d) => `${y}-${pad(m + 1)}-${pad(d)}`;
+export const dateOf = (key) => { const [y, m, d] = key.split('-').map(Number); return new Date(y, m - 1, d); };
 export const netOf = (c) => c.pnl + c.funding + c.fees;
 
 /** One day's coins added up: { pnl, funding, fees, net }, or null for a day without any. */
@@ -59,6 +60,9 @@ const CSS_TEXT = `
 .wa-head { display: flex; align-items: center; gap: 8px; }
 .wa-head .st-tabs { margin: 0 0 0 10px; }
 .wa-head .st-tabs button { font-size: 13px; }
+.wa-seg { display: flex; margin-left: 8px; padding: 2px; border-radius: 8px; background: var(--panel-2); font-size: 13px; }
+.wa-seg button { padding: 4px 11px; border-radius: 6px; color: var(--muted); font-weight: 600; }
+.wa-seg button.on { background: var(--panel); color: var(--text-strong); }
 .wa-body { overflow-y: auto; padding: 4px 18px 18px; font-variant-numeric: tabular-nums; min-height: 320px; }
 .wa-hero { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; margin: 4px 0 14px; }
 .wa-hero b { font-size: 30px; font-weight: 650; color: var(--text-strong); }
@@ -93,6 +97,12 @@ button.wa-day:hover, .wa-day.on { box-shadow: inset 0 0 0 2px var(--text); }
 .wa-tip { position: absolute; top: 18px; pointer-events: none; background: var(--panel); border: 1px solid var(--border); box-shadow: var(--shadow); border-radius: 6px; padding: 5px 8px; font-size: 12px; white-space: nowrap; }
 .wa-tip b { color: var(--text-strong); }
 .wa-share { height: 6px; border-radius: 3px; background: var(--panel-2); min-width: 60px; } .wa-share i { display: block; height: 100%; border-radius: 3px; background: var(--muted); }
+.wa-form { max-width: 660px; margin: 6px auto 10px; }
+.wa-form ol { margin: 0 0 16px; padding-left: 20px; } .wa-form li { margin: 0 0 9px; line-height: 1.5; } .wa-form li ul { margin: 5px 0 0; padding-left: 18px; } .wa-form li li { margin: 0 0 2px; }
+.wa-form h4 { font-size: 15px; margin: 0 0 8px; }
+.wa-form label { display: grid; grid-template-columns: 120px minmax(0, 1fr); align-items: center; gap: 10px; margin-bottom: 8px; }
+.wa-form .wa-go { display: flex; align-items: center; gap: 12px; justify-content: flex-end; } .wa-form .wa-go span { flex: 1; color: var(--muted); }
+.wa-foot { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 12px; } .wa-foot .wa-note { margin: 0; flex: 1; min-width: 220px; }
 .wa-empty { text-align: center; color: var(--muted); padding: 60px 20px; } .wa-empty p { margin: 0 0 14px; }
 @media (max-width: 760px) { .wa-cols { grid-template-columns: minmax(0, 1fr); } .wa-day { padding: 3px 4px; } .wa-day b { font-size: 10.5px; } }
 `;
@@ -111,13 +121,16 @@ export class WalletPage {
     this.day = null;
     this.allCoins = false;
     this.run = 0;
+    this.unit = '$';
+    this.ibkr = new IbkrView(this);
+    this.account = this.ibkr.on && store.get('binanceView', {}).walletAccount === 'ibkr' ? 'ibkr' : 'binance';
     const style = document.createElement('style');
     style.textContent = CSS_TEXT;
     document.head.append(style);
     const btn = document.createElement('button');
     btn.id = 'wallet-btn';
     btn.className = 'tb-btn icon';
-    btn.title = 'Wallet: your Binance balance and daily profit';
+    btn.title = 'Wallet: your Binance and IBKR balance and daily profit';
     btn.setAttribute('aria-label', 'Wallet');
     btn.innerHTML = ICON;
     $('#settings-btn').before(btn);
@@ -128,13 +141,15 @@ export class WalletPage {
     el.hidden = true;
     el.innerHTML = `<div class="modal-card wa-card" role="dialog" aria-modal="true" aria-label="Wallet" tabindex="-1">
       <div class="modal-head wa-head"><span>Wallet</span>
-        <div class="st-tabs" role="group"><button type="button" data-tab="profit">Profit calendar</button><button type="button" data-tab="coins">My coins</button></div>
+        <div class="wa-seg" role="group" aria-label="Account"><button type="button" data-account="binance">Binance</button><button type="button" data-account="ibkr">IBKR</button></div>
+        <div class="st-tabs" role="group"><button type="button" data-tab="profit">Profit calendar</button><button type="button" data-tab="coins"></button></div>
         <span style="flex:1"></span>
         <button type="button" class="tb-btn icon" data-do="hide" aria-label="Hide amounts">${EYE}</button>
         <button type="button" class="close" aria-label="Close">×</button></div>
       <div class="wa-body"></div></div>`;
     document.body.append(el);
     this.body = $('.wa-body', el);
+    $('.wa-seg', el).hidden = !this.ibkr.on;
     el.addEventListener('mousedown', (e) => { if (e.target === el) this.close(); });
     el.addEventListener('click', (e) => this.onClick(e));
     // The app's own keys must not act behind the page.
@@ -142,8 +157,9 @@ export class WalletPage {
       if (el.hidden) return;
       e.stopPropagation();
       if (e.key === 'Escape') { e.preventDefault(); this.close(); return; }
+      if (e.key === 'Enter' && e.target.closest?.('.wa-form input')) { e.preventDefault(); this.body.querySelector('[data-do="ib-connect"]')?.click(); return; }
       if (e.key !== 'Tab') return;
-      const all = [...el.querySelectorAll('button:not(:disabled)')], at = all.indexOf(document.activeElement);
+      const all = [...el.querySelectorAll('button:not(:disabled), input, a[href]')].filter((x) => x.offsetParent), at = all.indexOf(document.activeElement);
       if (e.shiftKey ? at <= 0 : at === all.length - 1) { e.preventDefault(); all.at(e.shiftKey ? -1 : 0).focus(); }
     }, true);
     setInterval(() => { if (!el.hidden && !document.hidden) this.load(); }, REFRESH_MS + 1000);
@@ -164,11 +180,14 @@ export class WalletPage {
   /** The key was connected, replaced or removed: nothing of the earlier account stays. */
   reset() {
     this.run++;
-    this.held = this.earned = this.heldError = this.earnedError = this.day = null;
+    this.held = this.earned = this.heldError = this.earnedError = null;
+    if (this.account !== 'binance') return;
+    this.day = null;
     if (!this.el.hidden) { this.paint(); this.load(); }
   }
 
   async load() {
+    if (this.account === 'ibkr') { this.ibkr.load(); return; }
     if (!this.connected()) return;
     const run = this.run;
     const read = async (name, call) => {
@@ -183,7 +202,15 @@ export class WalletPage {
     if (!b) return;
     if (b.classList.contains('close')) { this.close(); return; }
     const d = b.dataset;
-    if (d.tab) this.tab = d.tab;
+    if (d.do?.startsWith('ib-')) { this.ibkr.act(d.do); return; }
+    if (d.account) {
+      if (d.account === this.account) return;
+      this.account = d.account;
+      this.day = null;
+      store.set('binanceView', { ...store.get('binanceView', {}), walletAccount: d.account });
+      this.paint();
+      this.load();
+    } else if (d.tab) this.tab = d.tab;
     else if (d.day) this.day = this.day === d.day ? null : d.day;
     else if (d.sym) { this.close(); this.onPick(d.sym); return; } else if (d.do === 'hide') store.set('binanceView', { ...store.get('binanceView', {}), hideAmounts: !this.hidden });
     else if (d.do === 'dust') this.allCoins = !this.allCoins;
@@ -192,7 +219,7 @@ export class WalletPage {
       this.y = x.getFullYear(); this.m = x.getMonth(); this.day = null;
     }
     this.paint();
-    const again = d.day ? `[data-day="${d.day}"]` : d.do ? `[data-do="${d.do}"]` : d.tab ? `[data-tab="${d.tab}"]` : null;
+    const again = d.day ? `[data-day="${d.day}"]` : d.do ? `[data-do="${d.do}"]` : d.tab ? `[data-tab="${d.tab}"]` : d.account ? `[data-account="${d.account}"]` : null;
     if (again) this.el.querySelector(again)?.focus({ preventScroll: true });
   }
 
@@ -201,7 +228,7 @@ export class WalletPage {
     if (v == null) return '—';
     if (this.hidden) return '••••';
     const r = Math.abs(v) < 0.005 ? 0 : v;
-    return `${r < 0 ? '−' : sign && r > 0 ? '+' : ''}$${formatNumber(Math.abs(r), d)}`;
+    return `${r < 0 ? '−' : sign && r > 0 ? '+' : ''}${this.unit}${formatNumber(Math.abs(r), d)}`;
   }
 
   short(v) {
@@ -214,12 +241,23 @@ export class WalletPage {
 
   // --- painting ---------------------------------------------------------------------------------
   paint() {
+    const ib = this.account === 'ibkr';
+    this.unit = ib ? this.ibkr.unit : '$';
+    this.el.querySelector('[data-tab="coins"]').textContent = ib ? 'My holdings' : 'My coins';
+    for (const b of this.el.querySelectorAll('[data-account]')) { b.classList.toggle('on', b.dataset.account === this.account); b.setAttribute('aria-pressed', String(b.dataset.account === this.account)); }
+    $('.st-tabs', this.el).hidden = ib && !this.ibkr.connected;
     for (const b of this.el.querySelectorAll('[data-tab]')) { b.classList.toggle('on', b.dataset.tab === this.tab); b.setAttribute('aria-pressed', String(b.dataset.tab === this.tab)); }
     const eye = this.el.querySelector('[data-do="hide"]');
     eye.classList.toggle('on', this.hidden);
     eye.title = this.hidden ? 'Show amounts' : 'Hide amounts';
     eye.setAttribute('aria-label', eye.title);
     const top = this.body.scrollTop;
+    if (ib) {
+      this.ibkr.paint();
+      this.body.scrollTop = top;
+      this.wireLine();
+      return;
+    }
     if (!this.connected()) {
       this.body.innerHTML = '<div class="wa-empty"><p>Connect a read-only Binance key to see your balance and daily profit here.</p><button type="button" class="btn-primary" data-do="connect">Connect in settings</button></div>';
       return;
@@ -231,54 +269,79 @@ export class WalletPage {
 
   wait(error, text) { return `<div class="wa-empty"><p>${error ? esc(error) : text}</p></div>`; }
 
-  profitHtml() {
-    const p = this.earned;
-    if (!p) return this.wait(this.earnedError, 'Reading your last 90 days from Binance…');
-    const month = `${this.y}-${pad(this.m + 1)}`, inMonth = (d) => d.startsWith(month), s = summaryOf(p.days, inMonth), today = p.today;
-    const tile = (label, value, note = '', c = '') => `<div class="wa-tile"><span>${label}</span><b class="${c}">${value}</b><small>${note}</small></div>`;
-    const dm = (k) => dateOf(k).toLocaleDateString(locale, { day: 'numeric', month: 'short' });
-    const todayNet = dayTotal(p.days[today])?.net ?? 0, played = s.up + s.down;
-    const t = dateOf(today), weekAgo = new Date(t.getFullYear(), t.getMonth(), t.getDate() - 6), from7 = keyOf(weekAgo.getFullYear(), weekAgo.getMonth(), weekAgo.getDate());
-    const week = summaryOf(p.days, (d) => d >= from7).net;
-    const first = new Intl.Locale(locale), info = first.getWeekInfo?.() ?? first.weekInfo, start = (info?.firstDay ?? 7) % 7;
-    const top = Math.max(1e-9, ...Object.keys(p.days).filter(inMonth).map((d) => Math.abs(dayTotal(p.days[d]).net)));
+  tile(label, value, note = '', c = '') { return `<div class="wa-tile"><span>${label}</span><b class="${c}">${value}</b><small>${note}</small></div>`; }
+
+  dm(k) { return dateOf(k).toLocaleDateString(locale, { day: 'numeric', month: 'short' }); }
+
+  get month() { return `${this.y}-${pad(this.m + 1)}`; }
+
+  /** The shown month. net: { day: amount } (days without one stay empty); from: the first day there is anything of. */
+  calendarHtml(net, today, from) {
+    const loc = new Intl.Locale(locale), info = loc.getWeekInfo?.() ?? loc.weekInfo, start = (info?.firstDay ?? 7) % 7, t = dateOf(today);
+    const top = Math.max(1e-9, ...Object.keys(net).filter((d) => d.startsWith(this.month)).map((d) => Math.abs(net[d])));
     const names = Array.from({ length: 7 }, (_, i) => new Date(2023, 0, 1 + ((start + i) % 7)).toLocaleDateString(locale, { weekday: 'short' }));
     const cells = weeksOf(this.y, this.m, start).flat().map((d) => {
       if (!d) return '<span></span>';
-      const k = keyOf(this.y, this.m, d), x = dayTotal(p.days[k]), now = k === today ? ' today' : '';
-      if (!x) return `<div class="wa-day none${now}"><i>${d}</i></div>`;
-      const depth = Math.round(14 + 40 * Math.sqrt(Math.min(1, Math.abs(x.net) / top))), color = x.net > 0.005 ? 'up' : x.net < -0.005 ? 'down' : null;
-      return `<button type="button" class="wa-day${now}${k === this.day ? ' on' : ''}" data-day="${k}" aria-pressed="${k === this.day}" title="${esc(`${dm(k)}: ${this.usd(x.net, true)}`)}"${color ? ` style="--muted: var(--text); background: color-mix(in srgb, var(--${color}) ${depth}%, var(--panel))"` : ''}><i>${d}</i><b>${this.short(x.net)}</b></button>`;
+      const k = keyOf(this.y, this.m, d), x = net[k], now = k === today ? ' today' : '';
+      if (x == null) return `<div class="wa-day none${now}"><i>${d}</i></div>`;
+      const depth = Math.round(14 + 40 * Math.sqrt(Math.min(1, Math.abs(x) / top))), color = x > 0.005 ? 'up' : x < -0.005 ? 'down' : null;
+      return `<button type="button" class="wa-day${now}${k === this.day ? ' on' : ''}" data-day="${k}" aria-pressed="${k === this.day}" title="${esc(`${this.dm(k)}: ${this.usd(x, true)}`)}"${color ? ` style="--muted: var(--text); background: color-mix(in srgb, var(--${color}) ${depth}%, var(--panel))"` : ''}><i>${d}</i><b>${this.short(x)}</b></button>`;
     }).join('');
-    const shown = this.day ? summaryOf(p.days, (d) => d === this.day) : s;
-    const title = this.day ? dateOf(this.day).toLocaleDateString(locale, { weekday: 'long', day: 'numeric', month: 'long' }) : 'By coin this month';
     const isNow = this.y === t.getFullYear() && this.m === t.getMonth();
+    return `<div class="wa-month"><button type="button" class="tb-btn icon" data-do="prev" aria-label="Earlier month"${this.month <= from.slice(0, 7) ? ' disabled' : ''}>‹</button><b>${esc(new Date(this.y, this.m, 1).toLocaleDateString(locale, { month: 'long', year: 'numeric' }))}</b><button type="button" class="tb-btn icon" data-do="next" aria-label="Later month"${isNow ? ' disabled' : ''}>›</button></div>
+      <div class="wa-cal">${names.map((n) => `<span class="wa-dow">${esc(n)}</span>`).join('')}${cells}</div>`;
+  }
+
+  /** The tiles every calendar has: this month, best, worst and average days. */
+  monthTiles(net, note = '') {
+    const s = { net: 0, up: 0, down: 0, upSum: 0, downSum: 0, best: null, worst: null };
+    for (const [day, v] of Object.entries(net)) {
+      if (!day.startsWith(this.month)) continue;
+      s.net += v;
+      if (v > 0) { s.up++; s.upSum += v; } else if (v < 0) { s.down++; s.downSum += v; }
+      if (!s.best || v > s.best.v) s.best = { day, v };
+      if (!s.worst || v < s.worst.v) s.worst = { day, v };
+    }
+    const up = s.best && s.best.v > 0, down = s.worst && s.worst.v < 0;
+    return this.tile('This month', this.usd(s.net, true), note || (s.up + s.down ? `${s.up} days up, ${s.down} down` : 'Nothing yet'), this.tone(s.net))
+      + this.tile('Best day', up ? this.usd(s.best.v, true) : '—', up ? this.dm(s.best.day) : '', 'wa-gain') + this.tile('Worst day', down ? this.usd(s.worst.v, true) : '—', down ? this.dm(s.worst.day) : '', 'wa-loss')
+      + this.tile('Average up / down day', s.up + s.down ? `${s.up ? this.short(s.upSum / s.up) : '—'} / ${s.down ? this.short(s.downSum / s.down) : '—'}` : '—');
+  }
+
+  lastDays(net, today, n = 7) {
+    const t = dateOf(today), x = new Date(t.getFullYear(), t.getMonth(), t.getDate() - n + 1), from = keyOf(x.getFullYear(), x.getMonth(), x.getDate());
+    return Object.entries(net).reduce((s, [d, v]) => (d >= from && d <= today ? s + v : s), 0);
+  }
+
+  profitHtml() {
+    const p = this.earned;
+    if (!p) return this.wait(this.earnedError, 'Reading your last 90 days from Binance…');
+    const net = Object.fromEntries(Object.entries(p.days).map(([d, c]) => [d, dayTotal(c)?.net]).filter(([, v]) => v != null));
+    const today = p.today, todayNet = net[today] ?? 0, week = this.lastDays(net, today);
+    const shown = summaryOf(p.days, this.day ? (d) => d === this.day : (d) => d.startsWith(this.month));
+    const title = this.day ? dateOf(this.day).toLocaleDateString(locale, { weekday: 'long', day: 'numeric', month: 'long' }) : 'By coin this month';
     const list = shown.coins.slice(0, this.day ? 40 : 12);
     const lines = [['Realized profit', shown.pnl], ['Funding', shown.funding], ['Trading fees', shown.fees]].map(([l, v]) => `<tr><td><small>${l}</small></td><td class="${this.tone(v)}">${this.usd(v, true)}</td></tr>`).join('');
     return `${this.earnedError ? `<p class="wa-note">Can't refresh: ${esc(this.earnedError)}</p>` : ''}
-      <div class="wa-tiles">${tile('Today', this.usd(todayNet, true), 'so far', this.tone(todayNet))}${tile('Last 7 days', this.usd(week, true), '', this.tone(week))}
-        ${tile('This month', this.usd(s.net, true), played ? `${s.up} days up, ${s.down} down` : 'No closed trades', this.tone(s.net))}
-        ${tile('Best day', s.best && s.best.net > 0 ? this.usd(s.best.net, true) : '—', s.best && s.best.net > 0 ? dm(s.best.day) : '', 'wa-gain')}${tile('Worst day', s.worst && s.worst.net < 0 ? this.usd(s.worst.net, true) : '—', s.worst && s.worst.net < 0 ? dm(s.worst.day) : '', 'wa-loss')}
-        ${tile('Average up / down day', played ? `${s.up ? this.short(s.upSum / s.up) : '—'} / ${s.down ? this.short(s.downSum / s.down) : '—'}` : '—')}</div>
-      <div class="wa-cols"><div>
-        <div class="wa-month"><button type="button" class="tb-btn icon" data-do="prev" aria-label="Earlier month"${month <= p.from.slice(0, 7) ? ' disabled' : ''}>‹</button><b>${esc(new Date(this.y, this.m, 1).toLocaleDateString(locale, { month: 'long', year: 'numeric' }))}</b><button type="button" class="tb-btn icon" data-do="next" aria-label="Later month"${isNow ? ' disabled' : ''}>›</button></div>
-        <div class="wa-cal">${names.map((n) => `<span class="wa-dow">${esc(n)}</span>`).join('')}${cells}</div></div>
+      <div class="wa-tiles">${this.tile('Today', this.usd(todayNet, true), 'so far', this.tone(todayNet))}${this.tile('Last 7 days', this.usd(week, true), '', this.tone(week))}${this.monthTiles(net)}</div>
+      <div class="wa-cols"><div>${this.calendarHtml(net, today, p.from)}</div>
         <div class="wa-side"><h4>${esc(title)}</h4><table class="wa-table"><tbody>${lines}<tr><td><b>Net</b></td><td><b class="${this.tone(shown.net)}">${this.usd(shown.net, true)}</b></td></tr></tbody></table>
         ${list.length ? `<table class="wa-table" style="margin-top:12px"><thead><tr><th>Coin</th><th>Net</th></tr></thead><tbody>${list.map((c) => `<tr><td>${/^[\p{L}\p{N}_]+$/u.test(c.symbol) && c.symbol !== 'Other' ? `<button type="button" data-sym="BINANCEF:${esc(c.symbol)}" title="Open the chart">${esc(c.symbol)}</button>` : esc(c.symbol)}</td><td class="${this.tone(c.net)}">${this.usd(c.net, true)}</td></tr>`).join('')}</tbody></table>` : ''}
         ${shown.coins.length > list.length ? `<p class="wa-note">And ${shown.coins.length - list.length} more</p>` : ''}</div></div>
-      ${this.lineHtml(p)}
-      <p class="wa-note">USDⓈ-M futures: closed trades, funding and trading fees, by your computer's date. Open positions and price changes of coins you hold aren't counted. Binance gives the last 3 months; days seen here are kept after that.</p>`;
+      ${this.lineHtml(net, today)}
+      <p class="wa-note">USD-M futures: closed trades, funding and trading fees, by your computer's date. Open positions and price changes of coins you hold aren't counted. Binance gives the last 3 months; days seen here are kept after that.</p>`;
   }
 
-  lineHtml(p) {
-    const days = Object.keys(p.days).sort();
+  /** The profit added up day by day, up to `end`. */
+  lineHtml(net, end) {
+    const days = Object.keys(net).sort();
     if (days.length < 2) return '';
     let sum = 0;
-    const end = dateOf(p.today), pts = [];
-    for (let d = dateOf(days[0]); d <= end; d = new Date(d.getFullYear(), d.getMonth(), d.getDate() + 1)) {
-      const k = keyOf(d.getFullYear(), d.getMonth(), d.getDate()), net = dayTotal(p.days[k])?.net ?? 0;
-      sum += net;
-      pts.push({ k, net, sum });
+    const stop = dateOf(end), pts = [];
+    for (let d = dateOf(days[0]); d <= stop; d = new Date(d.getFullYear(), d.getMonth(), d.getDate() + 1)) {
+      const k = keyOf(d.getFullYear(), d.getMonth(), d.getDate()), v = net[k] ?? 0;
+      sum += v;
+      pts.push({ k, net: v, sum });
     }
     this.points = pts;
     const W = 1000, H = 170, lo = Math.min(0, ...pts.map((x) => x.sum)), hi = Math.max(0, ...pts.map((x) => x.sum)), span = hi - lo || 1;

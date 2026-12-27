@@ -1,10 +1,12 @@
 // The Wallet page of the desktop apps, for the Binance account connected in the settings and the
-// Interactive Brokers reports connected here (wallet-ibkr.js), both read only. For Binance: a calendar of each day's futures profit, and everything held in Spot, Earn, Futures and the other
+// Interactive Brokers reports connected here (wallet-ibkr.js), both read only, and for Pag-IBIG MP2
+// savings typed in by hand (wallet-mp2.js). For Binance: a calendar of each day's futures profit, and everything held in Spot, Earn, Futures and the other
 // wallets. desktop/binance.mjs reads the account; binance-account.js opens this page's connection to it.
 
 import { $, esc, store, fixed, formatNumber, smartDecimals } from './util.js';
 import { locale } from './i18n.js';
 import { IbkrView } from './wallet-ibkr.js';
+import { Mp2View } from './wallet-mp2.js';
 
 const REFRESH_MS = 60000;
 const DUST = 1; // dollars: smaller holdings are folded away
@@ -102,6 +104,11 @@ button.wa-day:hover, .wa-day.on { box-shadow: inset 0 0 0 2px var(--text); }
 .wa-form h4 { font-size: 15px; margin: 0 0 8px; }
 .wa-form label { display: grid; grid-template-columns: 120px minmax(0, 1fr); align-items: center; gap: 10px; margin-bottom: 8px; }
 .wa-form .wa-go { display: flex; align-items: center; gap: 12px; justify-content: flex-end; } .wa-form .wa-go span { flex: 1; color: var(--muted); }
+.mp-accounts, .mp-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; } .mp-accounts { margin: 2px 0 12px; }
+.mp-row { margin-top: 10px; gap: 8px 12px; } .mp-row label { display: flex; align-items: center; gap: 8px; } .mp-row .field { width: 96px; } .mp-row .muted { color: var(--muted); }
+.mp-edit { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 10px 14px; margin: 0 0 14px; padding: 12px 14px; border: 1px solid var(--border); border-radius: 8px; }
+.mp-edit label { display: grid; gap: 4px; } .mp-edit label > span { color: var(--muted); font-size: 12px; } .mp-edit .select { background-color: var(--panel-2); border-radius: var(--radius); }
+.mp-months { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px 10px; } .mp-months label { display: grid; gap: 3px; } .mp-months span { color: var(--muted); font-size: 12px; } .mp-months .field { width: 100%; text-align: right; font-variant-numeric: tabular-nums; } .mp-months .field:disabled { opacity: 0.4; }
 .wa-foot { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 12px; } .wa-foot .wa-note { margin: 0; flex: 1; min-width: 220px; }
 .wa-empty { text-align: center; color: var(--muted); padding: 60px 20px; } .wa-empty p { margin: 0 0 14px; }
 @media (max-width: 760px) { .wa-cols { grid-template-columns: minmax(0, 1fr); } .wa-day { padding: 3px 4px; } .wa-day b { font-size: 10.5px; } }
@@ -123,14 +130,15 @@ export class WalletPage {
     this.run = 0;
     this.unit = '$';
     this.ibkr = new IbkrView(this);
-    this.account = this.ibkr.on && store.get('binanceView', {}).walletAccount === 'ibkr' ? 'ibkr' : 'binance';
+    const last = store.get('binanceView', {}).walletAccount;
+    this.account = last === 'mp2' || (last === 'ibkr' && this.ibkr.on) ? last : 'binance';
     const style = document.createElement('style');
     style.textContent = CSS_TEXT;
     document.head.append(style);
     const btn = document.createElement('button');
     btn.id = 'wallet-btn';
     btn.className = 'tb-btn icon';
-    btn.title = 'Wallet: your Binance and IBKR balance and daily profit';
+    btn.title = 'Wallet: your Binance, IBKR and MP2 savings';
     btn.setAttribute('aria-label', 'Wallet');
     btn.innerHTML = ICON;
     $('#settings-btn').before(btn);
@@ -141,7 +149,7 @@ export class WalletPage {
     el.hidden = true;
     el.innerHTML = `<div class="modal-card wa-card" role="dialog" aria-modal="true" aria-label="Wallet" tabindex="-1">
       <div class="modal-head wa-head"><span>Wallet</span>
-        <div class="wa-seg" role="group" aria-label="Account"><button type="button" data-account="binance">Binance</button><button type="button" data-account="ibkr">IBKR</button></div>
+        <div class="wa-seg" role="group" aria-label="Account"><button type="button" data-account="binance">Binance</button><button type="button" data-account="ibkr">IBKR</button><button type="button" data-account="mp2">MP2</button></div>
         <div class="st-tabs" role="group"><button type="button" data-tab="profit">Profit calendar</button><button type="button" data-tab="coins"></button></div>
         <span style="flex:1"></span>
         <button type="button" class="tb-btn icon" data-do="hide" aria-label="Hide amounts">${EYE}</button>
@@ -149,7 +157,8 @@ export class WalletPage {
       <div class="wa-body"></div></div>`;
     document.body.append(el);
     this.body = $('.wa-body', el);
-    $('.wa-seg', el).hidden = !this.ibkr.on;
+    $('[data-account="ibkr"]', el).hidden = !this.ibkr.on;
+    this.mp2 = new Mp2View(this);
     el.addEventListener('mousedown', (e) => { if (e.target === el) this.close(); });
     el.addEventListener('click', (e) => this.onClick(e));
     // The app's own keys must not act behind the page.
@@ -159,7 +168,7 @@ export class WalletPage {
       if (e.key === 'Escape') { e.preventDefault(); this.close(); return; }
       if (e.key === 'Enter' && e.target.closest?.('.wa-form input')) { e.preventDefault(); this.body.querySelector('[data-do="ib-connect"]')?.click(); return; }
       if (e.key !== 'Tab') return;
-      const all = [...el.querySelectorAll('button:not(:disabled), input, a[href]')].filter((x) => x.offsetParent), at = all.indexOf(document.activeElement);
+      const all = [...el.querySelectorAll('button:not(:disabled), input, select, a[href]')].filter((x) => x.offsetParent), at = all.indexOf(document.activeElement);
       if (e.shiftKey ? at <= 0 : at === all.length - 1) { e.preventDefault(); all.at(e.shiftKey ? -1 : 0).focus(); }
     }, true);
     setInterval(() => { if (!el.hidden && !document.hidden) this.load(); }, REFRESH_MS + 1000);
@@ -187,6 +196,7 @@ export class WalletPage {
   }
 
   async load() {
+    if (this.account === 'mp2') { this.mp2.load(); return; }
     if (this.account === 'ibkr') { this.ibkr.load(); return; }
     if (!this.connected()) return;
     const run = this.run;
@@ -203,6 +213,7 @@ export class WalletPage {
     if (b.classList.contains('close')) { this.close(); return; }
     const d = b.dataset;
     if (d.do?.startsWith('ib-')) { this.ibkr.act(d.do); return; }
+    if (d.do?.startsWith('mp-')) { this.mp2.act(d.do, b); return; }
     if (d.account) {
       if (d.account === this.account) return;
       this.account = d.account;
@@ -241,17 +252,22 @@ export class WalletPage {
 
   // --- painting ---------------------------------------------------------------------------------
   paint() {
-    const ib = this.account === 'ibkr';
-    this.unit = ib ? this.ibkr.unit : '$';
+    const ib = this.account === 'ibkr', mp = this.account === 'mp2';
+    this.unit = mp ? '₱' : ib ? this.ibkr.unit : '$';
     this.el.querySelector('[data-tab="coins"]').textContent = ib ? 'My holdings' : 'My coins';
     for (const b of this.el.querySelectorAll('[data-account]')) { b.classList.toggle('on', b.dataset.account === this.account); b.setAttribute('aria-pressed', String(b.dataset.account === this.account)); }
-    $('.st-tabs', this.el).hidden = ib && !this.ibkr.connected;
+    $('.st-tabs', this.el).hidden = mp || (ib && !this.ibkr.connected);
     for (const b of this.el.querySelectorAll('[data-tab]')) { b.classList.toggle('on', b.dataset.tab === this.tab); b.setAttribute('aria-pressed', String(b.dataset.tab === this.tab)); }
     const eye = this.el.querySelector('[data-do="hide"]');
     eye.classList.toggle('on', this.hidden);
     eye.title = this.hidden ? 'Show amounts' : 'Hide amounts';
     eye.setAttribute('aria-label', eye.title);
     const top = this.body.scrollTop;
+    if (mp) {
+      this.mp2.paint();
+      this.body.scrollTop = top;
+      return;
+    }
     if (ib) {
       this.ibkr.paint();
       this.body.scrollTop = top;

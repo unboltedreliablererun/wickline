@@ -156,6 +156,7 @@ export const EXCLUDED = Object.freeze({
   'wickline.sideTab': 'last open side panel tab',
   'wickline.details': 'symbol details under the watchlist: height and whether it is open',
   'wickline.binanceView': 'whether the Binance account\'s trades show on charts',
+  'wickline.mp2': 'savings typed into the Wallet: they have a backup file of their own',
   'wickline.marketGroup': 'last open market group',
   'wickline.editorScript': 'last script open in the editor',
   'wickline.editorLang': 'language new scripts start in (Pine Script or JavaScript)',

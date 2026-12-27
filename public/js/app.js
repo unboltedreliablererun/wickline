@@ -53,6 +53,7 @@ import { checkForUpdate } from './update.js';
 import { SymbolDetails } from './details.js';
 import { Shortcuts } from './shortcuts.js';
 import { Sync, isSyncKey } from './sync.js';
+import { KeyFileSettings } from './key-file.js';
 import { BinanceAccountView } from './binance-account.js';
 import { initHistoryUI, openHistorySettings } from './history-ui.js';
 import { createMcpBridge, mcpEnabled, setMcpEnabled, mcpSetupText } from './mcp-bridge.js';
@@ -2032,13 +2033,18 @@ shortcuts.build($('#set-export').closest('.form-note').previousElementSibling.pr
 
 // The same setups on the user's other PCs, through their private GitHub repository (the Lite app's settings).
 if (!POPOUT) {
-  new Sync({ // eslint-disable-line no-new
+  const sync = new Sync({
     flush: () => { clearTimeout(saveTimer); writeWorkspace(); },
     busy: () => (editor.dirty ? 'unsaved' : views.some((v) => v.replay) || !!document.querySelector('.modal:not([hidden])') ? 'open' : false),
     beforeApply: () => { setupsChannel?.postMessage('imported'); blockWrites(isSyncKey); },
     reload: reloadWithImportedSetups,
     toast,
   });
+  new KeyFileSettings({ onImported: (ids) => { // eslint-disable-line no-new
+    if (ids.includes('binance')) binanceAccount.refreshStatus();
+    if (ids.includes('ibkr')) binanceAccount.wallet?.ibkr.renew();
+    if (ids.includes('sync')) sync.adopt(); // it asks what to do with the setups, as after typing the token
+  } });
 }
 
 /** The chart's symbol into the shown watchlist, or out of it. */

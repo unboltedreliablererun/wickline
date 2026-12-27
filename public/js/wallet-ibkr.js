@@ -57,6 +57,9 @@ export class IbkrView {
 
   get unit() { const c = this.data?.report.currency; return !c || c === 'USD' ? '$' : `${c} `; }
 
+  /** Connected again from elsewhere (key-file.js): asks anew the next time it is shown. */
+  renew() { this.connected = this.data = this.error = this.say = null; this.edit = false; if (this.shown()) this.load(); }
+
   shown() { return !this.page.el.hidden && (this.page.account === 'ibkr' || this.page.account === 'all'); }
 
   paintPage() { if (this.shown() && !this.typing()) this.page.paint(); }

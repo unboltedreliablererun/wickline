@@ -69,7 +69,7 @@ export class BinanceAccount {
     this.gen = (this.gen || 0) + 1; // answers for an earlier key are dropped
     this.offset = new Map(); // hosts → ms Binance's clock is ahead of this computer's
     this.waitUntil = 0;
-    this.trades = new Map();
+    this.trades = new Map(); this.realized = new Map();
     this.spot = null;
     this.held = null;
     this.prices = null;
@@ -171,13 +171,23 @@ export class BinanceAccount {
   /** { futures: { positions, wallet, pnl } | { error }, spot: { balances } | { error } }. Spot is read once a minute. */
   async overview() {
     const gen = this.gen, wrap = (p) => p.catch((e) => ({ error: e.message, code: e.code }));
-    const futures = wrap(Promise.all([this.get('futuresPositions'), this.get('futuresAccount')]).then(([list, acc]) => ({
+    const futures = wrap(Promise.all([this.get('futuresPositions'), this.get('futuresAccount')]).then(async ([list, acc]) => {
+      const open = (Array.isArray(list) ? list : []).filter((p) => num(p.positionAmt)), isolated = (p) => num(p.isolatedMargin) > 0 || num(p.isolatedWallet) > 0;
+      // How near the cross positions are to liquidation: what they need at least, of what the account has for them.
+      const need = (num(acc.totalMaintMargin) || 0) - open.filter(isolated).reduce((s, p) => s + (num(p.maintMargin) || 0), 0), have = (num(acc.totalCrossWalletBalance) || 0) + (num(acc.totalCrossUnPnl) || 0);
+      const positions = await Promise.all(open.map(async (p) => {
+        const margin = num(p.positionInitialMargin) || num(p.initialMargin) || null, size = Math.abs(num(p.notional) || num(p.positionAmt) * num(p.markPrice)), alone = isolated(p);
+        const ratio = alone ? (num(p.maintMargin) || 0) / num(p.isolatedMargin) : have > 0 ? need / have : null;
+        return { p, margin, leverage: margin ? Math.max(1, Math.round(size / margin)) : null, isolated: alone, ratio: ratio > 0 && Number.isFinite(ratio) ? ratio * 100 : null, realized: await this.realizedOf(p).catch(() => null) };
+      }));
+      return {
       wallet: num(acc.totalWalletBalance), pnl: num(acc.totalUnrealizedProfit),
-      positions: (Array.isArray(list) ? list : []).filter((p) => num(p.positionAmt)).map((p) => ({
+      positions: positions.map(({ p, ...more }) => ({
         symbol: `BINANCEF:${p.symbol}`, side: num(p.positionAmt) > 0 ? 'long' : 'short', qty: Math.abs(num(p.positionAmt)),
-        entry: num(p.entryPrice), mark: num(p.markPrice), pnl: num(p.unRealizedProfit), liq: num(p.liquidationPrice) || null,
+        entry: num(p.entryPrice), mark: num(p.markPrice), pnl: num(p.unRealizedProfit), liq: num(p.liquidationPrice) || null, ...more,
       })),
-    })));
+      };
+    }));
     if (!this.spot || this.now() - this.spot.t > 60000) {
       this.spot = { t: this.now(), p: wrap(this.get('spotAccount', { omitZeroBalances: 'true' }).then((a) => ({
         balances: (a.balances || []).map((b) => ({ asset: String(b.asset), qty: (num(b.free) || 0) + (num(b.locked) || 0) })).filter((b) => b.qty > 0),
@@ -187,6 +197,31 @@ export class BinanceAccount {
     const out = { futures: await futures, spot: await this.spot.p, orders: await orders };
     if (gen !== this.gen) throw fail('none', 'The key was changed');
     return out;
+  }
+
+  /**
+   * What an open position has earned or cost so far, in dollars: closed parts, fees and funding since it was opened.
+   * null when that can't be told: its trades weren't read yet (they are for a coin on a chart), or it's older than those.
+   */
+  async realizedOf(p) {
+    const have = this.trades.get(`BINANCEF:${p.symbol}`);
+    if (!have || have.upTo == null) return null;
+    const side = p.positionSide || 'BOTH';
+    let left = num(p.positionAmt), since = null;
+    const sign = Math.sign(left), none = Math.abs(left) * 1e-6;
+    for (const t of [...have.list.values()].filter((x) => (x.ps || 'BOTH') === side).sort((a, b) => b.t - a.t || b.id - a.id)) {
+      left -= t.side === 'buy' ? t.qty : -t.qty;
+      if (left * sign <= none) { since = t.t * 1000; break; }
+    }
+    if (since == null) return null;
+    const key = `${p.symbol}|${side}`, id = `${since}|${p.positionAmt}`, old = this.realized.get(key);
+    if (old?.id === id && this.now() - old.t < 60000) return old.v;
+    const rows = await this.get('futuresIncome', { symbol: p.symbol, startTime: String(since), limit: '1000' });
+    if (!Array.isArray(rows) || rows.length >= 1000) return null;
+    const list = rows.filter((r) => INCOME[r.incomeType]), usd = list.some((r) => !DOLLARS.has(r.asset)) ? await this.priceList() : () => 1;
+    const v = list.reduce((s, r) => s + (num(r.income) || 0) * (DOLLARS.has(r.asset) ? 1 : usd(r.asset) || 0), 0);
+    this.realized.set(key, { t: this.now(), id, v });
+    return v;
   }
 
   /** The futures orders still waiting: { list: [{ symbol, side, kind, price, trigger, qty, close, reduce, t }], problem }. */
@@ -244,7 +279,7 @@ export class BinanceAccount {
       const to = Math.min(end, from + WEEK - 1);
       const rows = await this.get('futuresTrades', { symbol, limit: '1000', startTime: String(Math.floor(from)), endTime: String(Math.floor(to)) });
       for (const r of rows) {
-        entry.list.set(r.id, { id: r.id, t: Math.floor(r.time / 1000), side: r.side === 'BUY' ? 'buy' : 'sell', price: num(r.price), qty: num(r.qty), pnl: num(r.realizedPnl) });
+        entry.list.set(r.id, { id: r.id, t: Math.floor(r.time / 1000), side: r.side === 'BUY' ? 'buy' : 'sell', price: num(r.price), qty: num(r.qty), pnl: num(r.realizedPnl), ps: r.positionSide || 'BOTH' });
       }
       const last = rows.length >= 1000 ? Math.max(...rows.map((r) => r.time)) : null;
       from = last != null && last > from ? last : to + 1; // a full page: the rest of the week from its last trade on

@@ -47,9 +47,56 @@ export function recentTrades(trades, max = 6) {
 
 const qtyText = (v) => new Intl.NumberFormat(locale, { maximumSignificantDigits: 6 }).format(v);
 const money = (v) => (v == null ? '—' : `${v < 0 ? '−' : v > 0 ? '+' : ''}$${new Intl.NumberFormat(locale, { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(Math.abs(v))}`);
+const signed = (v) => `${v < 0 ? '−' : v > 0 ? '+' : ''}${formatNumber(Math.abs(v), 2)}`;
 const upper = (s) => s.charAt(0).toUpperCase() + s.slice(1);
 /** An order in words: "Buy limit 1,200", "Sell stop market, whole position". */
 export const orderText = (o) => `${upper(o.side)} ${o.kind}${o.close ? ', whole position' : o.qty ? ` ${qtyText(o.qty)}` : ''}`;
+const CSS_TEXT = `
+.bp { margin: 2px 0 8px; padding: 10px 12px; border: 1px solid var(--border); border-radius: 10px; font-variant-numeric: tabular-nums; }
+.bp-top { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; margin-bottom: 8px; color: var(--text-strong); font-size: 13px; }
+.bp-top i { display: grid; place-items: center; width: 17px; height: 17px; border-radius: 4px; background: #B73535; color: #fff; font: 700 11px/1 system-ui, sans-serif; } .bp-top i.long { background: #1B7F5C; }
+.bp-top span { padding: 1px 6px; border-radius: 4px; background: var(--panel-2); color: var(--text); font-size: 11px; }
+.bp-row { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; margin-top: 8px; } .bp-row.big { grid-template-columns: repeat(2, minmax(0, 1fr)); margin-top: 0; }
+.bp-row div:last-child { text-align: right; } .bp small { display: block; color: var(--muted); font-size: 11px; }
+.bp-row b { display: block; overflow-wrap: anywhere; color: var(--text-strong); font-size: 12.5px; font-weight: 600; } .bp-row.big b { font-size: 18px; font-weight: 700; }
+.bp-real { display: flex; justify-content: space-between; margin-top: 10px; padding: 6px 10px; border: 1px solid var(--border); border-radius: 7px; color: var(--muted); font-size: 12px; } .bp-real b { color: var(--text-strong); }
+.bp b.up { color: var(--up); } .bp b.down { color: var(--down); }
+`;
+
+/** A position's figures at a price, as Binance shows them: profit, ROI on the margin, size and margin. */
+export function positionAt(p, mark) {
+  const at = mark > 0 ? mark : p.mark, pnl = at > 0 && p.entry > 0 ? (p.side === 'long' ? at - p.entry : p.entry - at) * p.qty : p.pnl, size = at > 0 ? p.qty * at : null;
+  const margin = p.leverage && size ? size / p.leverage : p.margin ?? null;
+  return { mark: at, pnl, size, margin, roi: margin > 0 ? (pnl / margin) * 100 : null };
+}
+
+/** The mark price of one futures coin, every second, from Binance's public stream (no key). */
+class MarkFeed {
+  constructor(onPrice) { this.onPrice = onPrice; this.symbol = null; this.price = null; }
+
+  watch(symbol) {
+    if (symbol === this.symbol) return;
+    this.symbol = symbol;
+    this.price = null;
+    clearTimeout(this.timer);
+    this.ws?.close();
+    this.ws = null;
+    if (symbol) this.open(symbol);
+  }
+
+  open(symbol) {
+    const ws = this.ws = new WebSocket(`wss://fstream.binance.com/market/stream?streams=${symbol.slice(9).toLowerCase()}@markPrice@1s`);
+    ws.onmessage = (e) => {
+      if (this.ws !== ws) return;
+      let v;
+      try { v = Number(JSON.parse(e.data).data?.p); } catch { return; }
+      if (v > 0) { this.price = v; this.onPrice(); }
+    };
+    ws.onerror = () => ws.close();
+    ws.onclose = () => { if (this.ws !== ws) return; this.price = null; this.timer = setTimeout(() => { if (this.ws === ws) this.open(symbol); }, 10000); }; // until then: the account's own reading
+  }
+}
+
 const cls = (v) => (v > 0 ? 'up' : v < 0 ? 'down' : '');
 
 export class BinanceAccountView {
@@ -63,6 +110,10 @@ export class BinanceAccountView {
     this.trades = new Map(); // symbol → { t, list } or { t, error }
     this.drawn = new WeakMap(); // chart → what's on it
     if (!this.on) return;
+    const style = document.createElement('style');
+    style.textContent = CSS_TEXT;
+    document.head.append(style);
+    this.marks = new MarkFeed(() => { if (!document.hidden) this.onUpdate(); });
     this.buildSettings();
     this.wallet = new WalletPage({ api, ask, connected: () => this.connected, onPick: onPick || ((full) => getView()?.setSymbol(full)) });
     this.refreshStatus();
@@ -144,6 +195,8 @@ export class BinanceAccountView {
 
   // --- data -----------------------------------------------------------------------------------
   tick() {
+    const shown = this.connected ? this.getView()?.state.symbol : null;
+    this.marks.watch(shown?.startsWith('BINANCEF:') && this.positions(shown).length ? shown : null);
     if (!this.connected) return;
     const now = Date.now();
     if (now - (this.overviewAt || 0) > OVERVIEW_MS) this.loadOverview();
@@ -220,6 +273,17 @@ export class BinanceAccountView {
 
   positions(symbol) { return (this.overview?.futures?.positions || []).filter((p) => p.symbol === symbol); }
 
+  /** An open position as Binance's app shows it. It moves with the mark price, which Binance uses for profit and liquidation. */
+  card(p, px) {
+    const x = positionAt(p, this.marks.symbol === p.symbol ? this.marks.price : null), [, coin, quote] = /^BINANCEF:(.+?)(USDT|USDC|BTC|USD1)?(?:_\d+)?$/.exec(p.symbol) || [, p.symbol, ''];
+    const unit = quote ? ` (${quote})` : '', cell = (label, value, c = '', more = '') => `<div><small>${label}</small><b class="${c}">${value}</b>${more}</div>`, two = (v) => (v == null ? '—' : formatNumber(v, 2));
+    return `<div class="bp"><div class="bp-top"><i class="${p.side}" role="img" title="${p.side === 'long' ? 'Long' : 'Short'}" aria-label="${p.side === 'long' ? 'Long' : 'Short'}">${p.side === 'long' ? 'B' : 'S'}</i><b>${esc(p.symbol.slice(9))}</b><span>Perp</span><span>${p.isolated ? 'Isolated' : 'Cross'}${p.leverage ? ` ${p.leverage}x` : ''}</span></div>
+      <div class="bp-row big">${cell(`PNL${unit}`, signed(x.pnl), cls(x.pnl))}${cell('ROI', x.roi == null ? '—' : `${signed(x.roi)}%`, cls(x.roi))}</div>
+      <div class="bp-row">${cell(`Size${unit}`, two(x.size), '', `<small>${qtyText(p.qty)} ${esc(coin)}</small>`)}${cell(`Margin${unit}`, two(x.margin))}${cell('Margin ratio', p.ratio == null ? '—' : `${fixed(p.ratio, 2)}%`, p.ratio == null ? '' : p.ratio < 50 ? 'up' : 'down')}</div>
+      <div class="bp-row">${cell('Entry price', px(p.entry))}${cell('Mark price', px(x.mark))}${cell('Liq. price', p.liq ? px(p.liq) : '—')}</div>
+      ${p.realized == null ? '' : `<div class="bp-real" title="Closed parts, fees and funding since the position was opened"><span>Realized PNL${unit}</span><b class="${cls(p.realized)}">${signed(p.realized)}</b></div>`}</div>`;
+  }
+
   // --- the details under the watchlist ------------------------------------------------------------
   /** HTML for the symbol's part of the account, and a line for each other open position. */
   html(symbol, price) {
@@ -228,8 +292,6 @@ export class BinanceAccountView {
     if (!o) return `<h4>My Binance account</h4><div class="sd-stat"><span>${esc(this.error || 'Reading your account…')}</span></div>`;
     const row = (label, value, c = '') => `<div class="sd-stat"><span>${label}</span><b class="${c}">${value}</b></div>`;
     const px = (v) => (v == null ? '—' : formatNumber(v, smartDecimals(v)));
-    // Profit moves with the chart's price between two readings of the account.
-    const pnlOf = (p) => (p.symbol === symbol && price > 0 ? (p.side === 'long' ? price - p.entry : p.entry - price) * p.qty : p.pnl);
     const parts = [];
     if (f.error) parts.push(`<div class="sd-stat"><span>Futures: ${esc(f.error)}</span></div>`);
     if (this.error) parts.push(`<div class="sd-stat"><span>Can't refresh: ${esc(this.error)}</span></div>`);
@@ -237,9 +299,7 @@ export class BinanceAccountView {
       const mine = this.positions(symbol);
       if (!f.error && !mine.length) parts.push(row('Position', 'None'));
       for (const p of mine) {
-        const pnl = pnlOf(p);
-        parts.push(row('Position', `${p.side === 'long' ? 'Long' : 'Short'} ${qtyText(p.qty)}`, p.side === 'long' ? 'up' : 'down') + row('Entry price', px(p.entry))
-          + row('Profit / loss', `${money(pnl)} (${fixed(p.entry > 0 ? (pnl / (p.entry * p.qty)) * 100 : 0, 2)}%)`, cls(pnl)) + (p.liq ? row('Liquidation price', px(p.liq)) : ''));
+        parts.push(this.card(p, px));
       }
     } else if (symbol.startsWith('BINANCE:')) {
       const { ticker } = parseSymbol(symbol), base = /^(.+?)(USDT|USDC|FDUSD|BTC|ETH|BNB|EUR|TRY)$/.exec(ticker);
@@ -273,7 +333,7 @@ export class BinanceAccountView {
       const others = f.positions.filter((p) => p.symbol !== symbol);
       if (others.length) {
         parts.push(`<div class="sd-stat" style="margin-top:6px"><span>${isBinance(symbol) ? 'Other open positions' : 'Open positions'}</span></div>`,
-          others.map((p) => `<button class="sd-stat sd-pos" data-acc-sym="${esc(p.symbol)}" title="Open the chart"><span>${esc(displayTicker(p.symbol))} · ${p.side} ${qtyText(p.qty)}</span><b class="${cls(p.pnl)}">${money(p.pnl)}</b></button>`).join(''));
+          others.map((p) => `<button class="sd-stat sd-pos" data-acc-sym="${esc(p.symbol)}" title="Open the chart"><span>${esc(displayTicker(p.symbol))} · ${p.side} ${qtyText(p.qty)}${p.leverage ? ` · ${p.leverage}x` : ''}</span><b class="${cls(p.pnl)}">${money(p.pnl)}${positionAt(p).roi == null ? '' : ` (${signed(positionAt(p).roi)}%)`}</b></button>`).join(''));
       }
       parts.push(row('Futures wallet', f.wallet == null ? '—' : `$${formatNumber(f.wallet, 2)}`));
     }

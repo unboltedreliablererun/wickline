@@ -110,6 +110,7 @@ export class AllView {
     this.rates = new Map(); // "USDPHP" → { t, v }
     this.marks = null;      // { t, btc, spx }: daily closes to compare with
     this.period = 90;
+    this.view = 'overview';
     const style = document.createElement('style');
     style.textContent = CSS_TEXT;
     document.head.append(style);
@@ -142,7 +143,7 @@ export class AllView {
 
   act(what) {
     if (what.startsWith('al-p')) this.period = Number(what.slice(4));
-    else if (what === 'al-cur') this.inPesos = !this.inPesos;
+    else if (what === 'al-overview' || what === 'al-calendar') { this.view = what.slice(3); this.page.pick = null; this.page.day = null; } else if (what === 'al-cur') this.inPesos = !this.inPesos;
     this.page.paint();
   }
 
@@ -203,6 +204,17 @@ export class AllView {
     return start[1] > 0 && start !== end ? (end[1] / start[1] - 1) * 100 : null;
   }
 
+  /** Every account's profit of each day in one calendar. k: from dollars to the shown currency. */
+  calendarHtml(list, notes, today, k, views, swap) {
+    const p = this.page, net = {}, lines = list.filter((a) => a.series.size).map((a) => [a.name, Object.fromEntries([...a.series].filter(([, x]) => x.p).map(([d, x]) => [d, x.p * k]))]);
+    for (const [, o] of lines) for (const [d, v] of Object.entries(o)) net[d] = (net[d] || 0) + v;
+    const top = `<div class="wl-top" style="margin-bottom: 12px">${views.replace('wl-part"', 'wl-part" style="margin: 0"')}${swap}</div>`;
+    if (!lines.length) return top + p.wait(null, esc(notes.join('. ') || 'No daily results yet'));
+    const starts = list.filter((a) => a.series.size && a.first).map((a) => `${a.name} from ${dateOf(a.first).toLocaleDateString(locale, { day: 'numeric', month: 'short', year: 'numeric' })}`).join(', ');
+    return top + p.calendarPage({ net, from: Object.keys(net).sort()[0] || today, today, lines, coins: [], title: 'By account this month',
+      notes: [...notes, `Counted: ${starts}. IBKR is a day behind, MP2 dividends are spread evenly over their year, and open futures positions count once closed. Today's exchange rates are used for every day.`] });
+  }
+
   splitHtml(title, rows, money) {
     const shown = rows.filter(([, v]) => v > 0), sum = shown.reduce((s, [, v]) => s + v, 0) || 1, share = (v) => `${fixed((v / sum) * 100, 1)}%`;
     return `<div><h4>${title}</h4><div class="wl-split" role="img" aria-label="${esc(shown.map(([n, v]) => `${n} ${share(v)}`).join(', '))}">${shown.map(([n, v, c]) => `<i style="flex: ${v / sum} 1 0; background: var(--s${c})" title="${esc(`${n}: ${share(v)}`)}"></i>`).join('')}</div>
@@ -219,6 +231,9 @@ export class AllView {
       p.body.innerHTML = notes.length || busy ? p.wait(null, esc(notes.join('. ') || 'One moment…')) : '<div class="wa-empty"><p>Connect Binance or IBKR, or add your MP2 savings, to see your whole portfolio here.</p><button type="button" class="btn-ghost" data-account="binance">Binance</button> <button type="button" class="btn-ghost" data-account="ibkr">IBKR</button> <button type="button" class="btn-ghost" data-account="mp2">MP2</button></div>';
       return;
     }
+    const views = `<div class="wa-seg wl-part" role="group" aria-label="What to show">${[['overview', 'Overview'], ['calendar', 'Profit calendar']].map(([v, l]) => `<button type="button" data-do="al-${v}" class="${v === this.view ? 'on' : ''}" aria-pressed="${v === this.view}">${l}</button>`).join('')}</div>`;
+    const swap = this.peso ? `<button type="button" class="btn-ghost" data-do="al-cur" title="1 USD = ₱${formatNumber(this.peso, 2)}">Show in ${pesos ? '$' : '₱'}</button>` : '';
+    if (this.view === 'calendar') { p.body.innerHTML = this.calendarHtml(list, notes, today, k, views, swap); return; }
     const total = list.reduce((s, a) => s + a.value, 0), wanted = this.period ? dayAfter(today, 1 - this.period) : '';
     // Together they can only be judged from the day all of them have results.
     const live = list.filter((a) => a.series.size && a.value > 0), common = live.map((a) => a.first).sort().at(-1) || today, from = wanted > common ? wanted : common;
@@ -229,9 +244,9 @@ export class AllView {
     const since = f ? p.dm(from) : '', btc = f && this.mark(this.marks?.btc, from), spx = f && this.mark(this.marks?.spx, from), cols = list.filter((a) => a.id !== 'mp2' && own.get(a.id));
     const row = (name, what, get, show) => `<tr><td><b>${name}</b></td><td>${show(get(f), f)}</td>${cols.length > 1 ? cols.map((a) => `<td>${show(get(own.get(a.id)), own.get(a.id))}</td>`).join('') : ''}<td class="wl-what">${what}</td></tr>`;
     const colored = (v) => `<span class="${tone(v)}">${pct(v)}</span>`, few = (x) => (x && x.days < MIN_DAYS ? `<small>needs ${MIN_DAYS} days</small>` : '—');
-    p.body.innerHTML = `<div class="wl-top"><div class="wa-hero" style="margin: 4px 0 8px"><b>${money(total)}</b><span>${day ? `<span class="${tone(day.p)}">${money(day.p, true)}</span> today` : ''}</span></div>
+    p.body.innerHTML = `${views}<div class="wl-top"><div class="wa-hero" style="margin: 4px 0 8px"><b>${money(total)}</b><span>${day ? `<span class="${tone(day.p)}">${money(day.p, true)}</span> today` : ''}</span></div>
         <div style="display: flex; gap: 8px; align-items: center"><div class="wa-seg" role="group" aria-label="Period">${PERIODS.map(([n, l]) => `<button type="button" data-do="al-p${n}" class="${n === this.period ? 'on' : ''}" aria-pressed="${n === this.period}">${l}</button>`).join('')}</div>
-        ${this.peso ? `<button type="button" class="btn-ghost" data-do="al-cur" title="1 USD = ₱${formatNumber(this.peso, 2)}">Show in ${pesos ? '$' : '₱'}</button>` : ''}</div></div>
+        ${swap}</div></div>
       ${notes.map((n) => `<p class="wa-note" style="margin: 0 0 6px">${esc(n)}</p>`).join('')}
       <div class="wa-tiles">${f ? `${p.tile(`Return since ${since}`, pct(f.ret), money(f.profit, true), tone(f.ret))}${p.tile('This month', pct(month?.ret), money(month?.profit, true), tone(month?.ret))}${p.tile('Biggest drop', pct(f.drop), 'from a high', tone(f.drop))}` : ''}
         ${f ? p.tile('Volatility', pct(f.vol, false), f.vol == null ? `needs ${MIN_DAYS} days` : f.vol < 15 ? 'low, a year' : f.vol < 40 ? 'medium, a year' : 'high, a year') + p.tile('Sharpe ratio', f.sharpe == null ? '—' : fixed(f.sharpe, 2), f.sharpe == null ? `needs ${MIN_DAYS} days` : 'return for the risk taken') : ''}${p.tile('Largest holding', biggest ? `${fixed((biggest.value / total) * 100, 1)}%` : '—', biggest ? esc(`${biggest.name}, ${biggest.where}`) : '')}</div>

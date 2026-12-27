@@ -21,6 +21,8 @@ const PATHS = Object.freeze({
   spotTrades: [SPOT, '/api/v3/myTrades'],
   futuresAccount: [FUTURES, '/fapi/v3/account'],
   futuresPositions: [FUTURES, '/fapi/v3/positionRisk'],
+  futuresOrders: [FUTURES, '/fapi/v1/openOrders'],
+  futuresTriggers: [FUTURES, '/fapi/v1/openAlgoOrders'], // stop and take-profit orders: Binance lists them apart
   futuresTrades: [FUTURES, '/fapi/v1/userTrades'],
   futuresIncome: [FUTURES, '/fapi/v1/income'],
   wallets: [SPOT, '/sapi/v1/asset/wallet/balance'],
@@ -181,9 +183,30 @@ export class BinanceAccount {
         balances: (a.balances || []).map((b) => ({ asset: String(b.asset), qty: (num(b.free) || 0) + (num(b.locked) || 0) })).filter((b) => b.qty > 0),
       }))) };
     }
-    const out = { futures: await futures, spot: await this.spot.p };
+    const orders = wrap(this.openOrders());
+    const out = { futures: await futures, spot: await this.spot.p, orders: await orders };
     if (gen !== this.gen) throw fail('none', 'The key was changed');
     return out;
+  }
+
+  /** The futures orders still waiting: { list: [{ symbol, side, kind, price, trigger, qty, close, reduce, t }], problem }. */
+  async openOrders() {
+    const [plain, triggers] = await Promise.allSettled([this.get('futuresOrders'), this.get('futuresTriggers')]);
+    if (plain.status === 'rejected') throw plain.reason;
+    const rows = (x) => (Array.isArray(x) ? x : Array.isArray(x?.orders) ? x.orders : []);
+    const seen = new Set(), list = [];
+    for (const o of [...rows(plain.value), ...(triggers.status === 'fulfilled' ? rows(triggers.value) : [])]) {
+      const id = String(o.algoId ?? o.orderId ?? list.length), symbol = String(o.symbol || '');
+      if (!symbol || seen.has(id)) continue;
+      seen.add(id);
+      list.push({
+        symbol: `BINANCEF:${symbol}`, side: o.side === 'BUY' ? 'buy' : 'sell', kind: String(o.orderType || o.origType || o.type || 'ORDER').toLowerCase().replace(/_/g, ' ').slice(0, 30),
+        price: num(o.price) || null, trigger: num(o.triggerPrice) || num(o.stopPrice) || num(o.activatePrice) || null,
+        qty: Math.max(0, (num(o.quantity ?? o.origQty) || 0) - (num(o.executedQty) || 0)), close: o.closePosition === true || o.closePosition === 'true', reduce: o.reduceOnly === true || o.reduceOnly === 'true',
+        t: Math.floor((num(o.createTime ?? o.time) || 0) / 1000),
+      });
+    }
+    return { list: list.sort((a, b) => b.t - a.t), problem: triggers.status === 'rejected' ? triggers.reason.message : null };
   }
 
   /** The account's trades of one symbol, oldest first: [{ id, t (s), side, price, qty, pnl? }]. Only new ones are asked for the next time. */

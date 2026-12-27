@@ -142,6 +142,12 @@ export class SymbolDetails {
     this.el.style.height = this.state.open ? `min(${height}px, calc(100% - 200px))` : 'auto';
   }
 
+  /** Opens the Layers tab (its shortcut). */
+  showLayers() {
+    if (!this.state.open) this.toggle();
+    if (!this.onLayers) this.el.querySelector('[data-sd="layers"]').click();
+  }
+
   get onLayers() { return this.state.tab === 'layers'; }
 
   /** Something was drawn, changed or selected on the chart: once per frame is enough. */

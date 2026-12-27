@@ -2,7 +2,7 @@
 // (watchlist, markets, alerts), search, indicators dialog, script editor, pop-out windows
 // and keyboard shortcuts. Each chart is a ChartView.
 
-import { parseSymbol, displayTicker, SOURCES, loadUniverse, extendedHours, overnightHours, usNames } from './datafeed.js';
+import { parseSymbol, displayTicker, isCryptoSymbol, QuoteStream, SOURCES, loadUniverse, extendedHours, overnightHours, usNames } from './datafeed.js';
 import { tfById, tfIdOf } from './timeframes.js';
 import { TimeframeBar, IntervalBox } from './timeframe-ui.js';
 import { ScaleMenu } from './scale-menu.js';
@@ -51,6 +51,7 @@ import { chosenZone, utcSuffix } from './time-display.js';
 import { tdCheckKey } from './twelvedata.js';
 import { checkForUpdate } from './update.js';
 import { SymbolDetails } from './details.js';
+import { Shortcuts } from './shortcuts.js';
 import { BinanceAccountView } from './binance-account.js';
 import { initHistoryUI, openHistorySettings } from './history-ui.js';
 import { createMcpBridge, mcpEnabled, setMcpEnabled, mcpSetupText } from './mcp-bridge.js';
@@ -128,7 +129,28 @@ let magnetMode = MAGNET_MODES.includes(store.get('magnet', 'off')) ? store.get('
 // Hide button: an eye, struck through while every drawing is hidden.
 const hideIcon = (hidden) => svg(`<path d="M2.5 12s3.5-6.5 9.5-6.5 9.5 6.5 9.5 6.5-3.5 6.5-9.5 6.5S2.5 12 2.5 12z" ${S}/><circle cx="12" cy="12" r="2.8" ${S}/>${hidden ? `<path d="M4 20L20 4" ${S}/>` : ''}`);
 let drawingsHidden = store.get('drawingsHidden', false) === true;
-const TOOL_KEYS = { trend: 'Alt+T', hline: 'Alt+H', vline: 'Alt+V', rect: 'Alt+R', fib: 'Alt+F', channel: 'Alt+C', measure: 'Alt+M', text: 'Alt+X', avwap: 'Alt+W', vprofile: 'Alt+P', pencil: 'Alt+D', arrowUp: 'Alt+↑', arrowDown: 'Alt+↓' };
+// What a key can do, and its key at the start; the user can change them (js/shortcuts.js).
+const TOOL_KEYS = { trend: 'Alt+T', infoline: 'Alt+I', hline: 'Alt+H', vline: 'Alt+V', rect: 'Alt+R', fib: 'Alt+F', channel: 'Alt+C', measure: 'Alt+M', text: 'Alt+X', avwap: 'Alt+W', vprofile: 'Alt+P', pencil: 'Alt+D', arrowUp: 'Alt+↑', arrowDown: 'Alt+↓' };
+const click = (id) => () => $(id)?.click();
+const shortcuts = new Shortcuts([
+  { id: 'watch', label: 'Add this chart to the watchlist', key: 'Alt+S', run: () => watchChart(true) },
+  { id: 'unwatch', label: 'Remove this chart from the watchlist', key: '', run: () => watchChart(false) },
+  { id: 'search', label: 'Search for a symbol', key: '', run: () => openSymbolSearch() },
+  { id: 'alert', label: 'New price alert', key: 'Alt+A', run: () => openAlertDialog() },
+  { id: 'indicators', label: 'Indicators', key: '/', run: () => openIndicators() },
+  { id: 'fit', label: 'Go to the latest candle', key: '', run: () => activeView.chart.timeScale().scrollToRealTime() },
+  { id: 'shot', label: 'Save a picture of the chart', key: '', run: click('#shot-btn') },
+  { id: 'keys', label: 'Show these shortcuts', key: '?', run: () => { openSettings(); shortcuts.show(); } },
+].map((a) => ({ group: 'Chart', ...a })).concat([
+  { id: 'screener', label: 'Screener', key: '', run: click('#sc-btn') },
+  { id: 'wallet', label: 'Wallet', key: '', run: click('#wallet-btn') },
+  { id: 'news', label: 'News', key: '', run: click('#nw-btn') },
+  { id: 'layers', label: 'Layers', key: 'Alt+L', run: () => { showTab('watchlist'); details.showLayers(); } },
+  { id: 'settings', label: 'Settings', key: '', run: () => openSettings() },
+].map((a) => ({ group: 'Open', ...a })), [
+  { id: 'hide', group: 'Drawing', label: 'Hide or show all drawings', key: '', run: () => setDrawingsHidden(!drawingsHidden) },
+], Object.keys(TOOLS).filter((id) => id !== 'cursor').map((id) => ({ id: `tool:${id}`, group: 'Drawing', label: TOOLS[id].label, key: TOOL_KEYS[id] || '', run: () => selectTool(id) }))), () => renderToolbar());
+const toolKey = (id) => shortcuts.keyOf(`tool:${id}`);
 const TOOL_GROUPS = [
   { id: 'cursor', tools: ['cursor'] },
   { id: 'lines', tools: ['trend', 'infoline', 'ray', 'extended', 'arrow', 'channel'] },
@@ -926,15 +948,23 @@ function syncStatus() {
   $('#status-text').textContent = STATUS_TEXT[s] || s;
 }
 
+// The window's title: price, the day's change (24 hours for crypto, as in the watchlist), name.
+let titleQuote = null, titleWait = null;
+const titleStream = new QuoteStream((full, q) => { if (full === titleStream.symbols[0] && Number.isFinite(q.change)) { titleQuote = { full, change: q.change }; syncTitle(); } });
+/** A symbol's short name: a crypto pair without its USDT. */
+const shortName = (full) => (isCryptoSymbol(full) && !isFormula(full) ? displayTicker(full).replace(/(.)[-_/]?USDT(\.P)?$/, '$1') : displayTicker(full));
 function syncTitle() {
   const v = activeView;
   if (!v) return;
-  const last = v.lastBar;
-  const prev = v.bars[v.bars.length - 2];
-  if (!last || !v.feed) { document.title = `${v.ticker} · Wickline`; return; } // loading or failed
-  if (v.replay) { document.title = t('app.titleReplay', { ticker: v.ticker, price: v.formatPrice(last.close) }); return; }
-  const pct = prev ? ((last.close - prev.close) / prev.close) * 100 : 0;
-  document.title = `${v.ticker} ${v.formatPrice(last.close)} ${pct >= 0 ? '▲' : '▼'}${fixed(Math.abs(pct), 2)}% · Wickline`;
+  const last = v.lastBar, full = v.state.symbol, name = shortName(full);
+  if ((titleWait?.full ?? titleStream.symbols[0]) !== full) {
+    clearTimeout(titleWait?.timer); // flipping through a list asks only where it stops
+    titleWait = { full, timer: setTimeout(() => { titleWait = null; titleStream.setSymbols([full]); }, 700) };
+  }
+  if (!last || !v.feed) { document.title = name; return; } // loading or failed
+  if (v.replay) { document.title = `${v.formatPrice(last.close)} ${name} (replay)`; return; }
+  const c = titleQuote?.full === full ? titleQuote.change : null;
+  document.title = `${v.formatPrice(last.close)}${c == null ? '' : ` ${c >= 0 ? '▲' : '▼'}${fixed(Math.abs(c), 2)}%`} ${name}`;
 }
 
 let toastTimer;
@@ -1155,7 +1185,7 @@ document.addEventListener('mousedown', (e) => {
 const toolMenu = $('#tool-menu');
 const groupTool = store.get('toolGroups', {});
 const currentOf = (g) => (g.tools.includes(groupTool[g.id]) ? groupTool[g.id] : g.tools[0]);
-const toolTitle = (id) => `${TOOLS[id].label}${TOOL_KEYS[id] ? ` (${TOOL_KEYS[id]})` : ''}`;
+const toolTitle = (id) => `${TOOLS[id].label}${toolKey(id) ? ` (${toolKey(id)})` : ''}`;
 const favoriteTools = new FavoriteToolsState();
 const favoriteBar = new FavoriteToolsBar(chartsEl, { state: favoriteTools, icons: TOOL_ICONS, titleOf: toolTitle, onSelect: selectTool });
 favoriteTools.onChange((kind) => { if (kind === 'tools') syncFavoriteButtons(); });
@@ -1227,7 +1257,7 @@ $('#toolbar').addEventListener('click', (e) => {
   if (b.dataset.more) {
     const g = TOOL_GROUPS.find((x) => x.id === b.dataset.more);
     toolMenu.innerHTML = g.tools.map((id) => `<div class="tool-menu-row">
-      <button class="layout-opt" data-pick="${id}">${TOOL_ICONS[id]}<span>${TOOLS[id].label}</span><kbd>${TOOL_KEYS[id] || ''}</kbd></button>
+      <button class="layout-opt" data-pick="${id}">${TOOL_ICONS[id]}<span>${TOOLS[id].label}</span><kbd>${esc(toolKey(id))}</kbd></button>
       <button type="button" class="tool-favorite" data-favorite="${id}"><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="M12 3.5l2.6 5.3 5.8.8-4.2 4.1 1 5.8L12 16.8l-5.2 2.7 1-5.8-4.2-4.1 5.8-.8z"/></svg></button>
     </div>`).join('');
     syncFavoriteButtons();
@@ -1997,6 +2027,16 @@ $('#symbol-btn').addEventListener('click', () => openSymbolSearch());
 // Keyboard
 // ---------------------------------------------------------------------------
 
+shortcuts.build($('#set-export').closest('.form-note').previousElementSibling.previousElementSibling); // above "Your setups"
+
+/** The chart's symbol into the shown watchlist, or out of it. */
+function watchChart(add) {
+  const full = activeView.state.symbol, there = watchSymbols.includes(full), ticker = displayTicker(full);
+  if (add === there) { toast(add ? `${ticker} is already in ${shownList().name || 'the watchlist'}` : `${ticker} isn't in ${shownList().name || 'the watchlist'}`); return; }
+  setWatchlist(add ? [...watchSymbols, full] : watchSymbols.filter((s) => s !== full));
+  toast(t(add ? 'app.wl.added' : 'app.wl.removed', { ticker }));
+}
+
 const isTyping = (e) => e.target instanceof Element && !!e.target.closest('input, textarea, select, [contenteditable]');
 const anyModal = () => !$('#search-modal').hidden || !indModal.hidden || !alertModal.hidden || !alertLineModal.hidden || !appearModal.hidden || !settingsModal.hidden;
 document.addEventListener('keydown', (e) => {
@@ -2034,14 +2074,8 @@ document.addEventListener('keydown', (e) => {
     e.preventDefault();
     return;
   }
-  if (e.altKey && !e.ctrlKey && !e.metaKey) {
-    const k = e.key.toLowerCase();
-    if (k === 'a') { openAlertDialog(); e.preventDefault(); return; }
-    const tool = { t: 'trend', h: 'hline', v: 'vline', r: 'rect', f: 'fib', c: 'channel', m: 'measure', x: 'text', w: 'avwap', p: 'vprofile', d: 'pencil', arrowup: 'arrowUp', arrowdown: 'arrowDown' }[k];
-    if (tool) { selectTool(tool); e.preventDefault(); }
-    return;
-  }
-  if (e.key === '/' && !e.ctrlKey && !e.metaKey) { e.preventDefault(); openIndicators(); return; }
+  if (shortcuts.press(e)) { e.preventDefault(); return; } // the keys the user can change (js/shortcuts.js)
+  if (e.altKey && !e.ctrlKey && !e.metaKey) return;
   // A digit opens "Change interval" (45 → 45 minutes, then Enter); tickers
   // starting with a digit (7203.T) go on to symbol search from there. A letter opens the search.
   if (!e.ctrlKey && !e.metaKey && !e.shiftKey && /^[0-9]$/.test(e.key)) {
@@ -2106,7 +2140,7 @@ dataMode().then((mode) => {
     mcpEnabled().then((on) => mcpBridge?.setEnabled(on));
   }
 });
-if (POPOUT) document.title = `${activeView.ticker} · Wickline`;
+if (POPOUT) syncTitle();
 
 // Desktop app: tell the user when a newer version is on GitHub Releases (they can turn it off).
 async function updateCheck() {

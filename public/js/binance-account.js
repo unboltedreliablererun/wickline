@@ -47,6 +47,9 @@ export function recentTrades(trades, max = 6) {
 
 const qtyText = (v) => new Intl.NumberFormat(locale, { maximumSignificantDigits: 6 }).format(v);
 const money = (v) => (v == null ? '—' : `${v < 0 ? '−' : v > 0 ? '+' : ''}$${new Intl.NumberFormat(locale, { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(Math.abs(v))}`);
+const upper = (s) => s.charAt(0).toUpperCase() + s.slice(1);
+/** An order in words: "Buy limit 1,200", "Sell stop market, whole position". */
+export const orderText = (o) => `${upper(o.side)} ${o.kind}${o.close ? ', whole position' : o.qty ? ` ${qtyText(o.qty)}` : ''}`;
 const cls = (v) => (v > 0 ? 'up' : v < 0 ? 'down' : '');
 
 export class BinanceAccountView {
@@ -201,15 +204,19 @@ export class BinanceAccountView {
       }));
     }
     const mine = v.replay ? [] : this.positions(symbol);
-    const lineSig = mine.map((p) => [p.side, p.qty, p.entry].join()).join('|');
+    const waiting = v.replay ? [] : this.orders(symbol).filter((o) => (o.trigger || o.price) > 0);
+    const lineSig = [...mine.map((p) => [p.side, p.qty, p.entry].join()), ...waiting.map((o) => [o.side, o.kind, o.qty, o.price, o.trigger].join())].join('|');
     if (lineSig !== d.lineSig) {
       d.lineSig = lineSig;
       for (const l of d.lines) v.main.removePriceLine(l);
       d.lines = mine.filter((p) => p.entry > 0).map((p) => v.main.createPriceLine({
         price: p.entry, color: p.side === 'long' ? '#26C6DA' : '#FFA726', lineWidth: 1, lineStyle: LWC.LineStyle.LargeDashed, axisLabelVisible: true, title: `My ${p.side} ${qtyText(p.qty)}`,
       }));
+      for (const o of waiting) d.lines.push(v.main.createPriceLine({ price: o.trigger || o.price, color: o.side === 'buy' ? '#26C6DA' : '#FFA726', lineWidth: 1, lineStyle: LWC.LineStyle.Dotted, axisLabelVisible: true, title: orderText(o) }));
     }
   }
+
+  orders(symbol) { return (this.overview?.orders?.list || []).filter((o) => o.symbol === symbol); }
 
   positions(symbol) { return (this.overview?.futures?.positions || []).filter((p) => p.symbol === symbol); }
 
@@ -224,11 +231,11 @@ export class BinanceAccountView {
     // Profit moves with the chart's price between two readings of the account.
     const pnlOf = (p) => (p.symbol === symbol && price > 0 ? (p.side === 'long' ? price - p.entry : p.entry - price) * p.qty : p.pnl);
     const parts = [];
+    if (f.error) parts.push(`<div class="sd-stat"><span>Futures: ${esc(f.error)}</span></div>`);
     if (this.error) parts.push(`<div class="sd-stat"><span>Can't refresh: ${esc(this.error)}</span></div>`);
     if (symbol.startsWith('BINANCEF:')) {
       const mine = this.positions(symbol);
-      if (f.error) parts.push(`<div class="sd-stat"><span>Futures: ${esc(f.error)}</span></div>`);
-      else if (!mine.length) parts.push(row('Position', 'None'));
+      if (!f.error && !mine.length) parts.push(row('Position', 'None'));
       for (const p of mine) {
         const pnl = pnlOf(p);
         parts.push(row('Position', `${p.side === 'long' ? 'Long' : 'Short'} ${qtyText(p.qty)}`, p.side === 'long' ? 'up' : 'down') + row('Entry price', px(p.entry))
@@ -241,6 +248,19 @@ export class BinanceAccountView {
         const have = o.spot.balances.find((b) => b.asset === base[1])?.qty || 0;
         parts.push(row(`${esc(base[1])} held`, qtyText(have)));
         if (have && price > 0) parts.push(row('Worth now', `${formatNumber(have * price, 2)} ${esc(base[2])}`));
+      }
+    }
+    const od = o.orders;
+    if (od && !f.error) {
+      const head = (text) => `<div class="sd-stat" style="margin-top:6px"><span>${text}</span></div>`, at = (x) => `${x.trigger ? `at ${px(x.trigger)}${x.price && x.price !== x.trigger ? `, limit ${px(x.price)}` : ''}` : px(x.price)}`;
+      if (od.error) parts.push(head(`Open orders: ${esc(od.error)}`));
+      else {
+        const mine = od.list.filter((x) => x.symbol === symbol), others = od.list.filter((x) => x.symbol !== symbol);
+        if (mine.length || symbol.startsWith('BINANCEF:')) parts.push(head(`Open orders${mine.length ? ` (${mine.length})` : ''}`), mine.map((x) => row(esc(orderText(x)), `${at(x)}${price > 0 && (x.trigger || x.price) ? ` <small class="muted">${((x.trigger || x.price) / price - 1) * 100 >= 0 ? '+' : '−'}${fixed(Math.abs((x.trigger || x.price) / price - 1) * 100, 1)}%</small>` : ''}`, x.side === 'buy' ? 'up' : 'down')).join('') || head('None'));
+        if (others.length) {
+          parts.push(head(`${mine.length || symbol.startsWith('BINANCEF:') ? 'Open orders on other coins' : 'Open futures orders'} (${others.length})`), others.slice(0, 20).map((x) => `<button class="sd-stat sd-pos" data-acc-sym="${esc(x.symbol)}" title="Open the chart"><span>${esc(displayTicker(x.symbol))} · ${esc(orderText(x))}</span><b class="${x.side === 'buy' ? 'up' : 'down'}">${at(x)}</b></button>`).join(''));
+        }
+        if (od.problem) parts.push(head(`Stop and take-profit orders can't be read: ${esc(od.problem)}`));
       }
     }
     if (isBinance(symbol)) {

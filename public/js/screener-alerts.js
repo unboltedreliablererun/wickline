@@ -189,7 +189,7 @@ export class ScreenerAlerts {
     const st = this.state;
     this.box.className = `sca${this.on ? '' : ' off'}`;
     this.box.innerHTML = `<div class="sca-main"><label><input type="checkbox" data-sca="on"${this.on ? ' checked' : ''}${this.allowed ? '' : ' disabled'}><b>Alert me when a coin becomes…</b></label>
-        <label><input type="checkbox" data-sca="sound"${st.sound ? ' checked' : ''}>Sound</label><label><input type="checkbox" data-sca="popup"${st.popup ? ' checked' : ''}>Pop-up</label><button type="button" class="btn-ghost" data-sca-do="test">Try it</button></div>
+        <label><input type="checkbox" data-sca="sound"${st.sound ? ' checked' : ''}>Sound</label><label><input type="checkbox" data-sca="popup"${st.popup ? ' checked' : ''}>Notification</label><button type="button" class="btn-ghost" data-sca-do="test">Try it</button></div>
       <div class="sca-list">${CONDITIONS.map((c) => `<label><input type="checkbox" data-sca-use="${c.id}"${st.use[c.id] === true ? ' checked' : ''}><b>${esc(c.label)}</b>${c.at == null ? '' : `<span class="muted">${esc(c.before)}</span><input type="number" data-sca-level="${c.id}" value="${this.level(c)}" min="${c.min}" max="${c.max}" step="any" aria-label="${esc(c.label)}: level"><span class="muted">${esc(c.after)}</span>`}</label>`).join('')}</div>
       <div><h4>Latest alerts</h4><div class="sca-log"></div></div><div style="grid-column: 1 / -1" class="sca-note" role="status"></div>`;
     this.paintLog();
@@ -250,9 +250,9 @@ export class ScreenerAlerts {
   async test() {
     if (!own() && 'Notification' in window && Notification.permission === 'default') await Notification.requestPermission().catch(() => {});
     const heard = this.state.sound ? await chime() : null;
-    const seen = this.state.popup ? popUp('This is how an alert looks', 'It shows in this corner, also while the app is minimised', null, 'screener-test') : null;
+    const seen = this.state.popup ? popUp('This is how an alert looks', 'Click it to go to the app and the coin', null, 'screener-test') : null;
     const says = [heard === null ? 'Sound is off' : heard ? 'Sound played: if you heard nothing, check the volume of this app in Windows' : 'The sound was blocked: click anywhere in the app and try again',
-      seen === null ? 'pop-up is off' : seen ? 'pop-up shown' : 'the pop-up is blocked by the browser'].join('; ');
+      seen === null ? 'notifications are off' : seen ? 'notification sent, click it to come back here' : 'notifications are blocked by the browser'].join('; ');
     const card = document.createElement('div');
     card.className = 'alert-toast';
     card.innerHTML = `<b>🔔 This is how an alert looks</b><span>${esc(says)}</span><button type="button" aria-label="Dismiss">×</button>`;

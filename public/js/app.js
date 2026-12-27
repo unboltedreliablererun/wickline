@@ -52,6 +52,7 @@ import { tdCheckKey } from './twelvedata.js';
 import { checkForUpdate } from './update.js';
 import { SymbolDetails } from './details.js';
 import { Shortcuts } from './shortcuts.js';
+import { Sync, isSyncKey } from './sync.js';
 import { BinanceAccountView } from './binance-account.js';
 import { initHistoryUI, openHistorySettings } from './history-ui.js';
 import { createMcpBridge, mcpEnabled, setMcpEnabled, mcpSetupText } from './mcp-bridge.js';
@@ -879,7 +880,7 @@ const IMPORTED_FLAG = 'wickline.setupsImported'; // sessionStorage: the notice a
 
 /** Stops every save of a setup in this window and reloads it with the imported ones. */
 function reloadWithImportedSetups() {
-  blockWrites(isSetupKey);
+  blockWrites(isSyncKey); // what an import or a sync (js/sync.js) may have replaced
   clearTimeout(saveTimer);
   // A pop-out keeps its own chart in the address; the main window's #s=…&tf= would override the imported chart.
   if (!POPOUT) history.replaceState(null, '', `${location.pathname}${location.search}`);
@@ -2028,6 +2029,17 @@ $('#symbol-btn').addEventListener('click', () => openSymbolSearch());
 // ---------------------------------------------------------------------------
 
 shortcuts.build($('#set-export').closest('.form-note').previousElementSibling.previousElementSibling); // above "Your setups"
+
+// The same setups on the user's other PCs, through their private GitHub repository (the Lite app's settings).
+if (!POPOUT) {
+  new Sync({ // eslint-disable-line no-new
+    flush: () => { clearTimeout(saveTimer); writeWorkspace(); },
+    busy: () => (editor.dirty ? 'unsaved' : views.some((v) => v.replay) || !!document.querySelector('.modal:not([hidden])') ? 'open' : false),
+    beforeApply: () => { setupsChannel?.postMessage('imported'); blockWrites(isSyncKey); },
+    reload: reloadWithImportedSetups,
+    toast,
+  });
+}
 
 /** The chart's symbol into the shown watchlist, or out of it. */
 function watchChart(add) {

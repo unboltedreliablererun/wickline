@@ -332,6 +332,17 @@ export class Sync {
     } catch (e) { this.say(e.message, 'down'); } finally { this.working = false; this.paint(); }
   }
 
+  /** The token came from a key file (key-file.js). A PC that already syncs with that repository goes on as it was. */
+  async adopt() {
+    const repo = this.repo, had = this.connected && this.state.base;
+    try { this.setStatus(await this.ask(api.status())); } catch (e) { this.say(e.message, 'down'); return; }
+    if (!this.connected || (had && repo === this.repo)) return;
+    Object.assign(this.state, { base: null, times: {}, last: 0 });
+    this.save();
+    this.text = '';
+    await this.first();
+  }
+
   /** The first sync of this PC: with setups already in the repository the user says whose count. */
   async first() {
     this.saved = false;

@@ -13,6 +13,7 @@ import { createCipheriv, createDecipheriv, randomBytes } from 'node:crypto';
 import path from 'node:path';
 import { startServer } from '../server.mjs';
 import { setupIbkr } from '../lib/ibkr.mjs';
+import { setupKeyFile } from '../lib/key-file.mjs';
 import { setupSync } from '../lib/sync.mjs';
 import { setupBinance } from './binance.mjs';
 
@@ -40,9 +41,8 @@ function openAccount(lock) {
       },
     },
   };
-  setupBinance(app);
-  setupIbkr(app);
-  setupSync(app);
+  const accounts = { binance: setupBinance(app), ibkr: setupIbkr(app), sync: setupSync(app) };
+  setupKeyFile(app, accounts); // the user's keys in a file locked with a password, for another PC
 }
 
 async function onLine(line) {

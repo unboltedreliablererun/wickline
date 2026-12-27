@@ -1,14 +1,18 @@
 // The Screener's "Crypto" tab: every USDT/USDC perpetual, or every USDT/USDC spot pair, of one
 // exchange (Binance, Bybit or OKX), read straight from its public API, so it also works on the static website without a server.
 //
-//  1. One or two requests give every contract's price, 24h change, volume and (mostly) funding; again every 20 s.
+//  1. One or two requests give every contract's price, 24h change, volume and (mostly) funding; again every 20 s, or as often as picked.
 //  2. The hourly candles of the most traded contracts then load a few at a time, for the 1h/4h/7d
 //     changes, RSI, trend and relative volume. They're kept for 10 minutes.
+//
+// With alerts on (screener-alerts.js) both go on while the Screener is closed or the app is minimised.
 
 import { binanceGet, futuresExchangeInfo } from './datafeed.js';
 import { bybitGet, okxGet } from './crypto-exchanges.js';
 import { esc, fixed, copyText } from './util.js';
 import { t, locale } from './i18n.js';
+import { later, cancel } from './background-timer.js';
+import { ScreenerAlerts } from './screener-alerts.js';
 
 const HOUR = 3600000;
 const POLL_MS = 20000;
@@ -208,13 +212,16 @@ const cls = (v) => (v > 0 ? 'up' : v < 0 ? 'down' : '');
 const money = (v) => (v == null ? '—' : `$${new Intl.NumberFormat(locale, { notation: 'compact', maximumFractionDigits: 1 }).format(v)}`);
 const price = (v) => (v == null ? '—' : v.toLocaleString(locale, v >= 1 ? { minimumFractionDigits: 2, maximumFractionDigits: v >= 100 ? 2 : 4 } : { maximumSignificantDigits: 5 }));
 const ROWS = 300;
-const within = (p, ms) => Promise.race([p, new Promise((_, no) => { setTimeout(() => no(new Error('No answer')), ms); })]);
+const EVERY = [[10, '10 s'], [20, '20 s'], [30, '30 s'], [60, '1 min'], [120, '2 min'], [300, '5 min'], [900, '15 min']]; // seconds between refreshes
+const POPOUT = new URLSearchParams(globalThis.location?.search || '').get('popout') === '1'; // a chart in its own window: the main one alerts
+const within = (p, ms) => new Promise((yes, no) => { const h = later(() => no(new Error('No answer')), ms); p.then(yes, no).finally(() => cancel(h)); });
 
 export class CryptoScreener {
-  /** state: { market, src, spotSrc, idea, vol, quote, cat }, kept with the Screener's own by save(). onMarket: futures or spot was picked. */
+  /** state: { market, src, spotSrc, idea, vol, quote, cat, every (s, 0: the market's own), alerts }, kept with the Screener's own by save(). onMarket: futures or spot was picked. */
   constructor({ body, onPick, getActiveSymbol, state, save, onMarket }) {
     Object.assign(this, { body, onPick, getActiveSymbol, save, onMarket });
-    this.state = Object.assign(state, { market: 'futures', src: null, spotSrc: null, idea: 'active', vol: 1e7, quote: '', cat: '', ...state });
+    this.state = Object.assign(state, { market: 'futures', src: null, spotSrc: null, idea: 'active', vol: 1e7, quote: '', cat: '', every: 0, ...state });
+    if (!EVERY.some(([v]) => v === this.state.every)) this.state.every = 0;
     if (!Object.hasOwn(MARKETS, this.state.market)) this.state.market = 'futures';
     for (const m of Object.values(MARKETS)) if (!Object.hasOwn(m.exchanges, this.state[m.key] ?? '')) this.state[m.key] = null;
     this.rows = [];
@@ -223,10 +230,29 @@ export class CryptoScreener {
     this.limit = ROWS;
     this.selected = -1;
     this.on = false;
+    this.live = false; // refreshing: shown, or watched for alerts
     this.run = 0; // counts starts, stops and exchange changes: answers to an older one are dropped
     body.addEventListener('click', (e) => this.onClick(e));
     body.addEventListener('change', (e) => this.onChange(e));
     body.addEventListener('keydown', (e) => this.onKey(e));
+    this.state.alerts = { ...(this.state.alerts || {}) };
+    this.alerts = new ScreenerAlerts({ state: this.state.alerts, save, onPick, allowed: !POPOUT, onSwitch: () => this.watch() });
+    if (this.alerts.on) later(() => this.watch(), 5000); // after the charts
+  }
+
+  /** Alerts were switched on, off or changed: the refreshing goes on or stops with them. */
+  watch() {
+    if (this.alerts.on && !this.live) this.go();
+    else if (!this.alerts.on && !this.on) this.halt();
+    else if (this.rows.length) { this.measure(); this.checkAlerts(); }
+  }
+
+  go() { this.live = true; this.load(++this.run); }
+
+  halt() {
+    this.live = false;
+    this.run++;
+    cancel(this.timer);
   }
 
   get market() { return MARKETS[this.state.market]; }
@@ -238,19 +264,20 @@ export class CryptoScreener {
 
   start() {
     this.on = true;
-    const run = ++this.run;
     if (!this.rows.length) this.message(`Loading crypto ${this.spot ? 'spot pairs' : 'futures'}…`, `Reading every USDT and USDC ${this.spot ? 'pair' : 'perpetual contract'}.`);
     else { this.renderShell(); this.render(); }
-    this.load(run);
+    // Already refreshing for the alerts: what's there is recent.
+    if (!this.live || !this.rows.length || Date.now() - this.updated > this.poll) this.go();
   }
 
   stop() {
     this.on = false;
-    this.run++;
-    clearTimeout(this.timer);
     clearTimeout(this.paint);
     this.paint = null;
+    if (!this.alerts.on) this.halt();
   }
+
+  get poll() { return this.state.every ? this.state.every * 1000 : this.market.poll; }
 
   message(title, text, more = '') {
     this.shell = false;
@@ -258,9 +285,9 @@ export class CryptoScreener {
   }
 
   async load(run) {
-    clearTimeout(this.timer);
+    cancel(this.timer);
     if (run !== this.run) return;
-    if (!document.hidden || !this.rows.length) {
+    if (!document.hidden || !this.rows.length || this.alerts.on) {
       // Until an exchange has been picked, the first one that answers is used: some networks block some of them.
       const order = this.src ? [this.src] : Object.keys(this.exchanges);
       let rows = null, error = null, src = null;
@@ -276,6 +303,8 @@ export class CryptoScreener {
         this.updated = Date.now();
         this.failed = null;
         if (first || !this.shell) this.renderShell();
+        this.measure();
+        this.checkAlerts();
         this.render();
         this.loadDetails(run);
       } else if (!this.rows.length) {
@@ -285,7 +314,7 @@ export class CryptoScreener {
           `<span>${others.map((k) => `<button class="sc-stat link" data-src="${k}">Try ${this.exchanges[k].name}</button>`).join(' ')} ${this.marketSwitch()}</span>`);
       } else { this.failed = error; this.render(); }
     }
-    this.timer = setTimeout(() => this.load(run), this.market.poll);
+    this.timer = later(() => this.load(run), this.poll);
   }
 
   /** The contracts whose candles are wanted: what the filters let through, most traded first. */
@@ -297,7 +326,8 @@ export class CryptoScreener {
     if (this.busy === run) return;
     this.busy = run;
     const ex = this.exchanges[this.src];
-    const stale = (r) => { const c = this.candles.get(r.s); return !c || Date.now() - c.t > (c.failed ? 120000 : CANDLES_MS); };
+    // Old, or from before the newest hourly candle began (the RSI needs that one).
+    const stale = (r) => { const c = this.candles.get(r.s), now = Date.now(); return !c || now - c.t > (c.failed ? 120000 : CANDLES_MS) || (!c.failed && Math.floor(now / HOUR) !== Math.floor(c.t / HOUR)); };
     let slot = 0, misses = 0;
     const one = async () => {
       for (;;) {
@@ -306,7 +336,7 @@ export class CryptoScreener {
         this.asked.add(r.s);
         const at = Math.max(Date.now(), slot);
         slot = at + ex.gap;
-        await new Promise((ok) => { setTimeout(ok, at - Date.now()); });
+        await new Promise((ok) => { later(ok, at - Date.now()); });
         if (run !== this.run) return;
         try {
           const [bars, oi, f] = await within(Promise.all([ex.candles(r.id), ex.oi?.(r.id).catch(() => null), ex.funding?.(r.id).catch(() => null)]), 15000);
@@ -324,7 +354,11 @@ export class CryptoScreener {
     this.asked = new Set();
     await Promise.all(Array.from({ length: 5 }, one));
     if (this.busy === run) this.busy = null;
-    if (run === this.run) this.render();
+    if (run !== this.run) return;
+    this.complete = this.wanted().every((r) => this.candles.has(r.s));
+    this.measure();
+    this.checkAlerts();
+    this.render();
   }
 
   renderSoon() { this.paint ||= setTimeout(() => { this.paint = null; this.render(); }, 1000); }
@@ -353,16 +387,33 @@ export class CryptoScreener {
     this.save();
     this.rows = [];
     this.selected = -1;
+    this.complete = false;
+    this.alerts.restart();
     this.stop();
+    this.halt();
     this.start();
+  }
+
+  /** What the alerts watch: the coins the filters let through. */
+  checkAlerts() {
+    const st = this.state, more = [st.vol ? `${money(st.vol)}+ a day` : '', st.quote, st.cat].filter(Boolean);
+    this.alerts.check(this.wanted(), !!this.complete, `${this.exchanges[this.src].name} ${this.market.label.toLowerCase()}${more.length ? `, ${more.join(', ')}` : ''}`);
   }
 
   onChange(e) {
     const k = e.target.dataset?.cf;
     if (!k) return;
     if (k === 'src') { this.setSource(e.target.value); return; }
+    if (k === 'every') {
+      this.state.every = Number(e.target.value) || 0;
+      this.save();
+      this.go();
+      return;
+    }
     this.state[k] = k === 'vol' ? Number(e.target.value) || 0 : e.target.value;
     this.save();
+    this.complete = false;
+    this.alerts.restart(); // other coins: those already past a level aren't news
     this.selected = -1;
     this.limit = ROWS;
     this.render();
@@ -438,20 +489,30 @@ export class CryptoScreener {
         <button class="sc-stat link" data-ccopy>${t('sc.copy')}</button>
         <span class="spacer"></span>
         <span class="muted sc-updated"></span>
+        <select class="select" data-cf="every" aria-label="Refresh every" title="How often prices and RSI are refreshed">${options(EVERY.map(([v, l]) => [v, `Every ${l}`]), this.poll / 1000)}</select>
+        <button type="button" class="btn-ghost sc-bell" style="height: 26px; padding: 0 10px"></button>
       </div>
+      <div class="sca" hidden></div>
       <div class="sc-table-wrap" tabindex="0" aria-label="Crypto: use the arrow keys to flip through charts"></div>`;
+    this.alerts.mount(this.body.querySelector('.sca'), this.body.querySelector('.sc-bell'));
     this.shell = true;
   }
 
-  render(top = false) {
-    if (!this.on || !this.shell) return;
-    const st = this.state, now = Date.now();
+  /** Each row's figures at its price now. */
+  measure() {
+    const now = Date.now();
     for (const r of this.rows) {
       const d = this.candles.get(r.s);
       Object.assign(r, futuresMetrics(d?.bars, r.p, now));
       if (d?.oi != null && r.p != null) r.oi = d.oi * r.p;
       if (d?.fund != null) { r.fund = d.fund; r.next = d.next; }
     }
+  }
+
+  render(top = false) {
+    if (!this.on || !this.shell) return;
+    const st = this.state;
+    this.measure();
     const all = this.all = screenFutures(this.rows, st, this.sort);
     this.shown = all.slice(0, this.limit);
     if (this.selected >= 0) this.selected = this.shown.findIndex((r) => r.s === this.picked);

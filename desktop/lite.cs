@@ -283,7 +283,11 @@ sealed class MainWindow : Form
         Controls.Add(note);
         RestoreBounds_();
         Shown += async (s, e) => await Open();
-        FormClosing += (s, e) => SaveBounds();
+        FormClosing += (s, e) =>
+        {
+            if (Visible) SaveBounds();
+            if (e.CloseReason == CloseReason.UserClosing && opened && Program.Smoke == null && LastSync()) { e.Cancel = true; Hide(); }
+        };
         FormClosed += (s, e) => server.Dispose();
         server.Died += () => { try { BeginInvoke((Action)(() => Fail(new Exception("The app's data server stopped. Close Wickline Lite and open it again.")))); } catch { } };
     }
@@ -305,6 +309,7 @@ sealed class MainWindow : Form
             await Task.Run((Action)Files.Unpack);
             await server.Start();
             await ShowPage();
+            opened = true;
             Controls.Remove(note);
         }
         catch (Exception e) { Fail(e); }
@@ -313,6 +318,9 @@ sealed class MainWindow : Form
     // A method of its own: the WebView2 libraries can load only after Unpack().
     [MethodImpl(MethodImplOptions.NoInlining)]
     Task ShowPage() { return Page.Open(this, server); }
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    bool LastSync() { return Page.Finish(this); }
+    bool opened;
 
     void Fail(Exception e)
     {
@@ -542,6 +550,15 @@ static class Page
     disconnect: () => ask('ibkr:disconnect'),
     report: (again) => ask('ibkr:report', again === true),
   }),
+  sync: Object.freeze({
+    status: () => ask('sync:status'),
+    connect: (keys) => ask('sync:connect', { repo: String(keys && keys.repo || ''), token: String(keys && keys.token || '') }),
+    disconnect: () => ask('sync:disconnect'),
+    read: () => ask('sync:read'),
+    write: (file) => ask('sync:write', { text: String(file.text), sha: file.sha ? String(file.sha) : null, message: String(file.message || ''), backup: file.backup === true }),
+    watch: (on) => chrome.webview.postMessage(on ? 'sync on' : 'sync off'),
+    closed: () => chrome.webview.postMessage('sync closed'),
+  }),
     notify: (title, body) => new Promise((done) => { waiting.set(++last, done); chrome.webview.postMessage('notify\n' + last + '\n' + line(title) + '\n' + String(body)); }),
   }) });
 })()";
@@ -553,9 +570,24 @@ static class Page
         CoreWebView2Environment.SetLoaderDllFolderPath(Files.App);
         environment = await CoreWebView2Environment.CreateAsync(null, Path.Combine(Files.Data, "webview"),
             new CoreWebView2EnvironmentOptions("--autoplay-policy=no-user-gesture-required"));
-        var core = await Add(window);
+        var core = main = await Add(window);
         if (Program.Smoke != null) core.NavigationCompleted += async (s, e) => await RunSmoke(window, core, e.IsSuccess);
         core.Navigate(origin + "/");
+    }
+
+    static CoreWebView2 main;
+    static bool syncing, finishing; // syncing: the page syncs the user's setups (public/js/sync.js)
+
+    /// <summary>The window is being closed: lets the page save its last changes to GitHub first, 6 seconds at most. False: close it now.</summary>
+    public static bool Finish(Form window)
+    {
+        if (!syncing || finishing || main == null) return false;
+        finishing = true;
+        try { main.ExecuteScriptAsync("window.wicklineClosing ? void wicklineClosing() : chrome.webview.postMessage('sync closed')"); } catch { return false; }
+        var timer = new System.Windows.Forms.Timer { Interval = 6000 };
+        timer.Tick += (s, e) => { timer.Dispose(); window.Close(); };
+        timer.Start();
+        return true;
     }
 
     static async Task<CoreWebView2> Add(Form window)
@@ -577,7 +609,11 @@ static class Page
             if (!IsApp(e.Source) || e.Source.StartsWith("blob:", StringComparison.Ordinal)) return; // only the app's own page may ask
             if (e.WebMessageAsJson.StartsWith("\"", StringComparison.Ordinal)) // an alert: "notify", its number, title and text, a line each
             {
-                var part = e.TryGetWebMessageAsString().Split(new[] { '\n' }, 4);
+                var text = e.TryGetWebMessageAsString();
+                if (core == main && text == "sync on") syncing = true;
+                else if (core == main && text == "sync off") syncing = false;
+                else if (core == main && text == "sync closed" && finishing) window.BeginInvoke((Action)window.Close);
+                var part = text.Split(new[] { '\n' }, 4);
                 int number;
                 if (part.Length < 4 || part[0] != "notify" || !int.TryParse(part[1], out number)) return;
                 Alert.Show(window, part[2], part[3], clicked => { try { core.PostWebMessageAsJson("{\"id\":" + number + ",\"answer\":{\"clicked\":" + (clicked ? "true" : "false") + "}}"); } catch { } });

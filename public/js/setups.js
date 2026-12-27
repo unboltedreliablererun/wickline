@@ -1,5 +1,5 @@
 // Setups file (issue #82): layouts, watchlists, drawings, indicators, scripts and settings in one JSON
-// file, to move them to another computer (keep it in any synced folder; there is no server or cloud sync).
+// file, to move them to another computer (keep it in any synced folder; the Lite app can also sync by itself, sync.js).
 //
 // EXPORTED lists the saved keys a file carries, each with a cleaner. EXCLUDED lists every other key the
 // app saves, with the reason it stays on this computer. test/setups.test.mjs scans the code and fails
@@ -150,6 +150,8 @@ export const EXCLUDED = Object.freeze({
   'wickline.tdRate': 'request rate of that key\'s plan',
   'wickline.updateCheck': 'a shared file must not switch update notices off',
   'wickline.updateDismissed': 'update notice closed on this computer',
+  'wickline.sync': 'what was last synced on this computer, and how often (sync.js)',
+  'wickline.synced': 'sessionStorage flag for the notice after a sync',
   'wickline.paint': 'colors cached for the first paint; rebuilt from appearance and theme',
   'wickline.paper': 'paper trading account: an older file would roll trades back',
   'wickline.paperTicket': 'paper trading order ticket',
@@ -181,6 +183,7 @@ export const EXCLUDED = Object.freeze({
   'file:history/jobs.json': 'download jobs on this computer',
   'file:cryptocap.json': 'downloaded market cap data',
   'file:binance-account.json': 'Binance API key and secret (encrypted, for this computer only)',
+  'file:sync-account.json': 'GitHub token and repository of the sync (encrypted, for this computer only)',
   'file:proxy.json': 'proxy settings of this network',
   'file:window-state.json': 'window size and position on this screen',
 });
@@ -210,6 +213,20 @@ export function collectSetups(storage = globalThis.localStorage) {
     if (cleanerOf(key)(v, { dropped: 0 }) !== BAD) data[key] = v;
   }
   return data;
+}
+
+/** The setup keys in `storage` that collectSetups left out of `data`: saved, but not readable. */
+export function unreadableSetups(storage, data) {
+  const out = [];
+  for (let i = 0; i < storage.length; i++) { const k = storage.key(i); if (isSetupKey(k) && !Object.hasOwn(data, k)) out.push(k); }
+  return out;
+}
+
+/** One value for one key, checked and cleaned as an import does; undefined when it can't be used. */
+export function cleanSetup(key, value) {
+  if (!isSetupKey(key)) return undefined;
+  const v = cleanerOf(key)(value, { dropped: 0 });
+  return v === BAD || v === SKIP ? undefined : v;
 }
 
 /** The file's object. `now`: a Date. */

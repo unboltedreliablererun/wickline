@@ -7,6 +7,7 @@ import { esc, fixed } from './util.js';
 import { locale } from './i18n.js';
 import { displayTicker } from './datafeed.js';
 import { chime, popUp } from './alerts.js';
+import { reloaded } from './sync.js';
 
 const own = () => !!(globalThis.wicklineDesktop?.notify || globalThis.wicklineLite?.notify); // the desktop apps' own pop-up
 const AGAIN_MS = 3600000; // the same coin and condition at most once an hour
@@ -107,7 +108,7 @@ export class ScreenerAlerts {
     if (typeof state.on !== 'boolean') state.on = false;
     if (typeof state.sound !== 'boolean') state.sound = true;
     if (typeof state.popup !== 'boolean') state.popup = true;
-    this.first = true; // after the app opened or a change here: also tell which coins are already there, once
+    this.first = reloaded?.when !== 'live'; // after the app opened or a change here: also tell which coins are already there, once (not when a sync reloaded the page)
     if (!state.use || typeof state.use !== 'object') state.use = { overbought: true };
     if (!state.levels || typeof state.levels !== 'object') state.levels = {};
     if (!Array.isArray(state.log)) state.log = [];

@@ -14,6 +14,9 @@ export const store = {
     if (writeBlocked(`wickline.${key}`)) return; // setups were just imported (storage-lock.js)
     try { localStorage.setItem(`wickline.${key}`, JSON.stringify(value)); } catch { /* ignore */ }
   },
+  /** For sync.js, by full key and past the write lock: a value as text, or none. put throws when storage is full. */
+  put(fullKey, text) { localStorage.setItem(fullKey, text); },
+  drop(fullKey) { localStorage.removeItem(fullKey); },
 };
 
 export const $ = (sel, root = document) => root.querySelector(sel);

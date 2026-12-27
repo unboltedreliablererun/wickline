@@ -4,6 +4,7 @@
 //
 // It also holds the user's Binance account and Interactive Brokers reports, read only (desktop/binance.mjs
 // and lib/ibkr.mjs, the same as in the full app).
+// So is the GitHub token that syncs the user's setups between PCs (lib/sync.mjs).
 // The page's questions come in through the window, never through the server, which other programs can reach:
 //   in:   LOCK <base64>                      first: the key that encrypts the saved Binance key (empty: none)
 //         <number> {"id":…,"name":…,"arg":…}  a question of the page
@@ -12,6 +13,7 @@ import { createCipheriv, createDecipheriv, randomBytes } from 'node:crypto';
 import path from 'node:path';
 import { startServer } from '../server.mjs';
 import { setupIbkr } from '../lib/ibkr.mjs';
+import { setupSync } from '../lib/sync.mjs';
 import { setupBinance } from './binance.mjs';
 
 const dataDir = process.argv[2] || null;
@@ -40,6 +42,7 @@ function openAccount(lock) {
   };
   setupBinance(app);
   setupIbkr(app);
+  setupSync(app);
 }
 
 async function onLine(line) {

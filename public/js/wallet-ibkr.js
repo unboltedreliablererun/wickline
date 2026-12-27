@@ -57,7 +57,7 @@ export class IbkrView {
 
   get unit() { const c = this.data?.report.currency; return !c || c === 'USD' ? '$' : `${c} `; }
 
-  shown() { return !this.page.el.hidden && this.page.account === 'ibkr'; }
+  shown() { return !this.page.el.hidden && (this.page.account === 'ibkr' || this.page.account === 'all'); }
 
   paintPage() { if (this.shown() && !this.typing()) this.page.paint(); }
 
@@ -65,7 +65,7 @@ export class IbkrView {
   typing() { return [...this.page.body.querySelectorAll('.wa-form input')].some((x) => x.value || x === document.activeElement); }
 
   async load(again = false) {
-    if (this.loading) return;
+    if (this.loading || !this.on) return;
     this.loading = true;
     try {
       if (this.connected === null) {

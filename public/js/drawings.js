@@ -17,6 +17,7 @@ import { writeBlocked } from './storage-lock.js';
 export const TOOLS = {
   cursor: { label: t('draw.tool.cursor'), points: 0 },
   trend: { label: t('draw.tool.trend'), points: 2, color: '#4FA3F7' },
+  infoline: { label: 'Info line', points: 2, color: '#4FA3F7' }, // a trend line that says how far it goes: _lineInfo
   ray: { label: t('draw.tool.ray'), points: 2, color: '#4FA3F7' },
   extended: { label: t('draw.tool.extended'), points: 2, color: '#4FA3F7' },
   arrow: { label: t('draw.tool.arrow'), points: 2, color: '#EC5246' },
@@ -95,7 +96,7 @@ const MAGNET_PX = 14;
 export const PRICE_ONLY = new Set(['long', 'short', 'avwap', 'vprofile']);
 
 /** Two-point line tools: holding Shift while placing or dragging one makes it horizontal (0°). */
-const LINE_TOOLS = new Set(['trend', 'ray', 'extended', 'arrow', 'channel', 'fibchannel']);
+const LINE_TOOLS = new Set(['trend', 'infoline', 'ray', 'extended', 'arrow', 'channel', 'fibchannel']);
 
 export const DRAW_COLORS = ['#4FA3F7', '#00BCD4', '#34B886', '#FFEB3B', '#FF9800', '#EC5246', '#E040FB', '#D9D5CD', '#000000'];
 
@@ -417,6 +418,27 @@ export class DrawingLayer {
     return true;
   }
 
+  /** Locks or unlocks one drawing. */
+  setLocked(id, on) {
+    const d = this.items.find((x) => x.id === id);
+    if (!d || !!d.locked === on) return;
+    if (on) d.locked = true; else delete d.locked;
+    this._changed(true);
+    if (id === this.selectedId) this.onSelect?.(d);
+  }
+
+  /** Hides or shows one drawing, or every one of this chart (id null), without the others' charts (setHidden). */
+  setOff(id, on) {
+    let any = false;
+    for (const d of this.items) {
+      if ((id !== null && d.id !== id) || !!d.off === on) continue;
+      if (on) d.off = true; else delete d.off;
+      any = true;
+      if (on && d.id === this.selectedId) this.select(null);
+    }
+    if (any) this._changed(true);
+  }
+
   deleteSelected() {
     return this.remove(this.selectedId);
   }
@@ -556,8 +578,8 @@ export class DrawingLayer {
     this._request?.();
   }
 
-  /** The drawings on screen: all of them, or none while they are hidden. */
-  get shown() { return this.hidden ? [] : this.items; }
+  /** The drawings on screen: all but those hidden one by one (off, the Layers tab), or none while all are hidden. */
+  get shown() { return this.hidden ? [] : this.items.filter((d) => !d.off); }
 
   _finishTool() {
     this.tool = 'cursor';
@@ -1086,7 +1108,7 @@ export class DrawingLayer {
         const b = this._symbolBox(d, x1, y1);
         return x >= b.left - 3 && x <= b.right + 3 && y >= b.top - 3 && y <= b.bottom + 3 ? 0 : null;
       }
-      case 'trend': case 'arrow':
+      case 'trend': case 'infoline': case 'arrow':
         return x1 == null || x2 == null || y2 == null ? null : distToSegment(x, y, x1, y1, x2, y2);
       case 'ray': case 'extended': {
         if (x1 == null || x2 == null || y2 == null) return null;
@@ -1363,6 +1385,23 @@ export class DrawingLayer {
     });
   }
 
+  /** The info line's box beside its end: price change, bars and time, and the length and angle as drawn. */
+  _lineInfo(ctx, d, x1, y1, x2, y2, size) {
+    const [change, span] = measurementText(measurementStats(d.p1, d.p2, (time) => this.logicalFromTime(time)), (v) => this._format(v)).split('\n');
+    const angle = Math.atan2(y1 - y2, x2 - x1) * 180 / Math.PI;
+    const text = `${change}\n${span}\n${Math.round(Math.hypot(x2 - x1, y2 - y1))} px, angle ${fixed(angle, 1)}°`;
+    const right = x2 >= x1, seen = x2 >= 0 && x2 <= size.width && y2 >= 0 && y2 <= size.height;
+    ctx.save();
+    ctx.setLineDash([]);
+    ctx.font = '600 11px -apple-system, "Segoe UI", Roboto, sans-serif';
+    const w = Math.max(...text.split('\n').map((l) => ctx.measureText(l).width)) + 12;
+    // Kept inside the chart while the line's end is on it; beside the line's other half when there is no room.
+    const room = right ? x2 + 14 + w <= size.width : x2 - 14 - w >= 0;
+    const x = room ? x2 + (right ? 14 + w / 2 : -14 - w / 2) : x2, y = room ? y2 : y2 + (y2 <= y1 ? -40 : 40);
+    this._label(ctx, text, x, y, d.p2.price >= d.p1.price ? '#285BC4' : '#B73535', 'center', seen ? size : null);
+    ctx.restore();
+  }
+
   /** Arrow geometry for a symbol whose tip is at (x, y): the label sits beyond the tail. */
   _symbolGeom(d, x, y) {
     const s = clampSize(d.size ?? SYMBOL_SIZE.default);
@@ -1561,6 +1600,7 @@ export class DrawingLayer {
 
     switch (d.type) {
       case 'trend': line(x1, y1, x2, y2); break;
+      case 'infoline': line(x1, y1, x2, y2); this._lineInfo(ctx, d, x1, y1, x2, y2, size); break;
       case 'ray': case 'extended': { const [a, b, c, e] = extend(x1, y1, x2, y2, d.type === 'extended'); line(a, b, c, e); break; }
       case 'arrow': {
         line(x1, y1, x2, y2);

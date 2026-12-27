@@ -8,6 +8,7 @@ import { locale } from './i18n.js';
 import { apiUrl, dataMode } from './env.js';
 import { downloadFile } from './csv.js';
 import { askConfirm } from './confirm-dialog.js';
+import { pickerHtml } from './wallet.js';
 
 const TERM = 60;       // months until an MP2 account matures
 const FX_MS = 3600000;
@@ -205,7 +206,7 @@ export class Mp2View {
         <label><span>Dividends</span><select class="select" data-mp="payout"><option value="stay"${a.payout === 'stay' ? ' selected' : ''}>Stay in the account (5 years)</option><option value="yearly"${a.payout === 'yearly' ? ' selected' : ''}>Paid out to me every year</option></select></label><button type="button" class="btn-ghost" data-do="mp-remove">Remove account</button></div>` : ''}
       <div class="wa-tiles" id="mp-tiles"></div>
       <div class="wa-cols"><div>
-        <div class="wa-month"><button type="button" class="tb-btn icon" data-do="mp-prev" aria-label="Earlier year"${this.year <= years[0] ? ' disabled' : ''}>‹</button><b>${this.year}</b><button type="button" class="tb-btn icon" data-do="mp-next" aria-label="Later year"${this.year >= years[1] ? ' disabled' : ''}>›</button></div>
+        <div class="wa-month"><button type="button" class="tb-btn icon" data-do="mp-prev" aria-label="Earlier year"${this.year <= years[0] ? ' disabled' : ''}>‹</button><button type="button" class="wa-title" data-do="pick" aria-expanded="${!!p.pick}" title="Choose a year">${this.year}</button><button type="button" class="tb-btn icon" data-do="mp-next" aria-label="Later year"${this.year >= years[1] ? ' disabled' : ''}>›</button>${p.pick ? pickerHtml({ mode: 'year', y: this.year, m: 0, from: String(years[0]), to: String(years[1]) }) : ''}</div>
         <div class="mp-months">${months}</div>
         <div class="mp-row"><span>Fill the empty months with ₱</span><input class="field" id="mp-fill" inputmode="decimal" autocomplete="off" aria-label="Amount for the empty months"><button type="button" class="btn-ghost" data-do="mp-fill">Fill</button><span id="mp-say" role="status" class="muted">${esc(this.say)}</span></div>
         <h4 style="margin-top: 16px">Dividend for ${this.year}</h4>

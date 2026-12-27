@@ -7,7 +7,7 @@ import { t } from './i18n.js';
 import { esc } from './util.js';
 
 /** Drawings that can carry a label of their own (text and arrow symbols already have one). */
-export const LABEL_TOOLS = new Set(['trend', 'ray', 'extended', 'arrow', 'channel', 'hline', 'hray', 'vline', 'rect', 'priceNote']);
+export const LABEL_TOOLS = new Set(['trend', 'infoline', 'ray', 'extended', 'arrow', 'channel', 'hline', 'hray', 'vline', 'rect', 'priceNote']);
 
 /**
  * Where a drawing's label sits unless the user picks a place (issue #18): 'left' | 'center' | 'right'

@@ -67,7 +67,7 @@ jobs:
 
           Copy-Item server.mjs, mcp.mjs, LICENSE "$pay/app"
           Copy-Item lib, community, public "$pay/app" -Recurse
-          Copy-Item desktop/lite.mjs "$pay/app/desktop"
+          Copy-Item desktop/lite.mjs, desktop/binance.mjs "$pay/app/desktop"
           $package = Get-Content package.json -Raw | ConvertFrom-Json
           $package.version = $env:VERSION
           $package | ConvertTo-Json -Depth 20 | Set-Content "$pay/app/package.json"
@@ -79,7 +79,7 @@ jobs:
           Set-Content "$work/version.cs" "[assembly: System.Reflection.AssemblyInformationalVersion(`"$env:VERSION`")] [assembly: System.Reflection.AssemblyVersion(`"$env:VERSION`")]"
           & "$env:windir/Microsoft.NET/Framework64/v4.0.30319/csc.exe" /nologo /codepage:65001 /target:winexe /platform:x64 /optimize+ `
             /win32icon:desktop\lite.ico "/resource:$work\payload.zip,payload.zip" "/out:dist\Wickline-Lite-$env:VERSION.exe" `
-            /r:System.Drawing.dll /r:System.Windows.Forms.dll /r:System.IO.Compression.dll /r:System.IO.Compression.FileSystem.dll `
+            /r:System.Drawing.dll /r:System.Security.dll /r:System.Windows.Forms.dll /r:System.IO.Compression.dll /r:System.IO.Compression.FileSystem.dll `
             "/r:$pay\Microsoft.Web.WebView2.Core.dll" "/r:$pay\Microsoft.Web.WebView2.WinForms.dll" desktop\lite.cs "$work\version.cs"
           Get-Item "dist/Wickline-Lite-$env:VERSION.exe" | Format-List Name, Length
 
@@ -123,7 +123,7 @@ jobs:
           notes="**Wickline-for-Windows-Portable-$VERSION.exe**: the full app. Download it and run it, nothing to install."
           if [ "$LITE" = success ]; then
             files+=("dist/Wickline-Lite-$VERSION.exe")
-            notes+=$'\n\n'"**Wickline-Lite-$VERSION.exe**: about a third of the size. It uses the WebView2 browser engine in Windows and has no Binance account section."
+            notes+=$'\n\n'"**Wickline-Lite-$VERSION.exe**: about a third of the size. It uses the WebView2 browser engine in Windows."
           else
             echo "::warning::The Lite app wasn't released: see the steps 'Build the Lite app' and 'Start the Lite app'"
           fi

@@ -7,6 +7,7 @@
 // keeps to C# 5. Test run: Wickline-Lite.exe --smoke result.txt picture.png
 
 using System;
+using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Drawing;
 using System.IO;
@@ -15,6 +16,7 @@ using System.Linq;
 using System.Reflection;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
+using System.Security.Cryptography;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
@@ -137,11 +139,54 @@ static class Files
     }
 }
 
+/// <summary>
+/// The key that encrypts the saved Binance key (desktop/lite.mjs). Windows encrypts it in turn (DPAPI),
+/// so only this Windows account on this computer can read it: a copied data folder is of no use elsewhere.
+/// </summary>
+static class Lock
+{
+    public static bool Ready;
+
+    public static byte[] Get()
+    {
+        try
+        {
+            string who;
+            using (var sha = SHA256.Create()) who = BitConverter.ToString(sha.ComputeHash(Encoding.UTF8.GetBytes(Environment.MachineName + "\\" + Environment.UserDomainName + "\\" + Environment.UserName)), 0, 6).Replace("-", "").ToLowerInvariant();
+            var file = Path.Combine(Files.Data, "binance-lock-" + who + ".bin");
+            var key = Read(file);
+            if (key == null)
+            {
+                key = new byte[32];
+                using (var random = RandomNumberGenerator.Create()) random.GetBytes(key);
+                File.WriteAllBytes(file, ProtectedData.Protect(key, null, DataProtectionScope.CurrentUser));
+                var again = Read(file);
+                if (again == null || !again.SequenceEqual(key)) return new byte[0];
+            }
+            Ready = true;
+            return key;
+        }
+        catch { return new byte[0]; } // the key is then kept only until the app closes, and the settings say so
+    }
+
+    static byte[] Read(string file)
+    {
+        try
+        {
+            var key = ProtectedData.Unprotect(File.ReadAllBytes(file), null, DataProtectionScope.CurrentUser);
+            return key.Length == 32 ? key : null;
+        }
+        catch { return null; }
+    }
+}
+
 /// <summary>The built-in server: desktop/lite.mjs, run by the Node that came along.</summary>
 sealed class Server : IDisposable
 {
     readonly Process process = new Process();
     readonly StringBuilder errors = new StringBuilder();
+    readonly ConcurrentDictionary<int, Action<string>> waiting = new ConcurrentDictionary<int, Action<string>>();
+    int asked;
     bool stopping;
     public event Action Died;
     public string Origin;
@@ -156,6 +201,7 @@ sealed class Server : IDisposable
             WorkingDirectory = Path.Combine(Files.App, "app"),
             UseShellExecute = false, CreateNoWindow = true,
             RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true,
+            StandardOutputEncoding = Encoding.UTF8,
         };
         process.StartInfo.EnvironmentVariables.Remove("NODE_OPTIONS");
         process.EnableRaisingEvents = true;
@@ -163,7 +209,8 @@ sealed class Server : IDisposable
         process.OutputDataReceived += (s, e) =>
         {
             int port;
-            if (e.Data != null && e.Data.StartsWith("WICKLINE ", StringComparison.Ordinal) && int.TryParse(e.Data.Substring(9), out port)) ready.TrySetResult(port);
+            if (e.Data != null && e.Data.StartsWith("BINANCE ", StringComparison.Ordinal)) Answered(e.Data.Substring(8));
+            else if (e.Data != null && e.Data.StartsWith("WICKLINE ", StringComparison.Ordinal) && int.TryParse(e.Data.Substring(9), out port)) ready.TrySetResult(port);
         };
         process.ErrorDataReceived += (s, e) => { if (e.Data != null) lock (errors) if (errors.Length < 4000) errors.AppendLine(e.Data); };
         process.Exited += (s, e) =>
@@ -175,8 +222,35 @@ sealed class Server : IDisposable
         process.Start();
         process.BeginOutputReadLine();
         process.BeginErrorReadLine();
+        try { Send("LOCK " + Convert.ToBase64String(Lock.Get())); } catch { } // it already stopped: the reason comes from Exited
         if (await Task.WhenAny(ready.Task, Task.Delay(60000)) != ready.Task) throw new Exception("The app's data server didn't start.");
         Origin = "http://127.0.0.1:" + await ready.Task;
+    }
+
+    /// <summary>Passes a question of the page (JSON) on. The answer comes on another thread.</summary>
+    public void Ask(string json, Action<string> answer)
+    {
+        var number = Interlocked.Increment(ref asked);
+        waiting[number] = answer;
+        try { Send(number + " " + json); } catch { waiting.TryRemove(number, out answer); } // the server is gone: Died says so
+    }
+
+    void Answered(string line)
+    {
+        int number;
+        Action<string> answer;
+        var space = line.IndexOf(' ');
+        if (space > 0 && int.TryParse(line.Substring(0, space), out number) && waiting.TryRemove(number, out answer)) answer(line.Substring(space + 1));
+    }
+
+    void Send(string line)
+    {
+        var bytes = Encoding.UTF8.GetBytes(line.Replace('\r', ' ').Replace('\n', ' ') + "\n");
+        lock (process)
+        {
+            process.StandardInput.BaseStream.Write(bytes, 0, bytes.Length);
+            process.StandardInput.BaseStream.Flush();
+        }
     }
 
     public void Dispose()
@@ -238,7 +312,7 @@ sealed class MainWindow : Form
 
     // A method of its own: the WebView2 libraries can load only after Unpack().
     [MethodImpl(MethodImplOptions.NoInlining)]
-    Task ShowPage() { return Page.Open(this, server.Origin); }
+    Task ShowPage() { return Page.Open(this, server); }
 
     void Fail(Exception e)
     {
@@ -289,10 +363,31 @@ static class Page
 {
     static CoreWebView2Environment environment;
     static string origin;
+    static Server server;
 
-    public static async Task Open(Form window, string address)
+    // What the page finds as window.wicklineLite (public/js/binance-account.js): the Binance account.
+    const string Bridge = @"(() => {
+  if (window !== window.top || location.origin !== 'ORIGIN' || !window.chrome || !chrome.webview) return;
+  const waiting = new Map();
+  let last = 0;
+  chrome.webview.addEventListener('message', (e) => {
+    const done = waiting.get(e.data && e.data.id);
+    if (done) { waiting.delete(e.data.id); done(e.data.answer); }
+  });
+  const ask = (name, arg) => new Promise((done) => { waiting.set(++last, done); chrome.webview.postMessage({ id: last, name, arg }); });
+  Object.defineProperty(window, 'wicklineLite', { value: Object.freeze({ binance: Object.freeze({
+    status: () => ask('status'),
+    connect: (keys) => ask('connect', { key: String(keys && keys.key || ''), secret: String(keys && keys.secret || '') }),
+    disconnect: () => ask('disconnect'),
+    overview: () => ask('overview'),
+    trades: (symbol) => ask('trades', String(symbol)),
+  }) }) });
+})()";
+
+    public static async Task Open(Form window, Server started)
     {
-        origin = address;
+        server = started;
+        origin = started.Origin;
         CoreWebView2Environment.SetLoaderDllFolderPath(Files.App);
         environment = await CoreWebView2Environment.CreateAsync(null, Path.Combine(Files.Data, "webview"), null);
         var core = await Add(window);
@@ -313,6 +408,15 @@ static class Page
         settings.IsGeneralAutofillEnabled = false;
         // The page shows a desktop app's settings (such as the update notice) when it sees this name.
         settings.UserAgent += " WicklineLite (like Electron)";
+        await core.AddScriptToExecuteOnDocumentCreatedAsync(Bridge.Replace("ORIGIN", origin));
+        core.WebMessageReceived += (s, e) =>
+        {
+            if (!IsApp(e.Source) || e.Source.StartsWith("blob:", StringComparison.Ordinal)) return; // only the app's own page may ask
+            server.Ask(e.WebMessageAsJson, answer =>
+            {
+                try { window.BeginInvoke((Action)(() => { try { core.PostWebMessageAsJson(answer); } catch { } })); } catch { } // the window is closed
+            });
+        };
         core.DocumentTitleChanged += (s, e) => window.Text = string.IsNullOrEmpty(core.DocumentTitle) ? Program.Name : core.DocumentTitle;
         core.WindowCloseRequested += (s, e) => window.Close();
         core.PermissionRequested += (s, e) =>
@@ -363,10 +467,15 @@ static class Page
         var result = "FAILED";
         try
         {
-            await Task.Delay(12000);
-            var info = await core.ExecuteScriptAsync("JSON.stringify({ title: document.title, mode: document.body.dataset.mode, chart: !!document.querySelector('.cell canvas'), pine: !!document.querySelector('#ed-lang'), details: !!document.querySelector('.sd'), secure: isSecureContext })");
+            await Task.Delay(10000);
+            // Through the whole way to the account and back, without a key.
+            await core.ExecuteScriptAsync("window.wicklineLite && wicklineLite.binance.status().then((r) => { document.body.dataset.account = r.ok && r.ok.connected === false ? 'answers' : 'fails'; })");
+            await Task.Delay(2000);
+            var info = await core.ExecuteScriptAsync("JSON.stringify({ title: document.title, mode: document.body.dataset.mode, chart: !!document.querySelector('.cell canvas'), pine: !!document.querySelector('#ed-lang'), details: !!document.querySelector('.sd'), account: document.body.dataset.account || 'none', binance: !!document.querySelector('#set-binance') })");
+            info += " lock: " + Lock.Ready;
             using (var f = File.Create(Program.Smoke[1])) await core.CapturePreviewAsync(CoreWebView2CapturePreviewImageFormat.Png, f);
-            var good = loaded && info.Contains("Wickline") && info.Contains("\\\"mode\\\":\\\"server\\\"") && info.Contains("\\\"chart\\\":true") && info.Contains("\\\"pine\\\":true") && info.Contains("\\\"details\\\":true");
+            var good = loaded && info.Contains("Wickline") && info.Contains("\\\"mode\\\":\\\"server\\\"") && info.Contains("\\\"chart\\\":true") && info.Contains("\\\"pine\\\":true") && info.Contains("\\\"details\\\":true")
+                && info.Contains("\\\"account\\\":\\\"answers\\\"") && info.Contains("\\\"binance\\\":true") && Lock.Ready;
             result = (good ? "OK " : "FAILED ") + info;
             if (good) Environment.ExitCode = 0; else Environment.ExitCode = 1;
         }

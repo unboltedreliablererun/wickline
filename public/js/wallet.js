@@ -1,12 +1,13 @@
 // The Wallet page of the desktop apps, for the Binance account connected in the settings and the
 // Interactive Brokers reports connected here (wallet-ibkr.js), both read only, and for Pag-IBIG MP2
-// savings typed in by hand (wallet-mp2.js). For Binance: a calendar of each day's futures profit, and everything held in Spot, Earn, Futures and the other
+// savings typed in by hand (wallet-mp2.js); wallet-all.js has them together. For Binance: a calendar of each day's futures profit, and everything held in Spot, Earn, Futures and the other
 // wallets. desktop/binance.mjs reads the account; binance-account.js opens this page's connection to it.
 
 import { $, esc, store, fixed, formatNumber, smartDecimals } from './util.js';
 import { locale } from './i18n.js';
 import { IbkrView } from './wallet-ibkr.js';
 import { Mp2View } from './wallet-mp2.js';
+import { AllView } from './wallet-all.js';
 
 const REFRESH_MS = 60000;
 const DUST = 1; // dollars: smaller holdings are folded away
@@ -131,7 +132,8 @@ export class WalletPage {
     this.unit = '$';
     this.ibkr = new IbkrView(this);
     const last = store.get('binanceView', {}).walletAccount;
-    this.account = last === 'mp2' || (last === 'ibkr' && this.ibkr.on) ? last : 'binance';
+    this.account = ['mp2', 'binance'].includes(last) || (last === 'ibkr' && this.ibkr.on) ? last : 'all';
+    this.part = ['futures', 'spot'].includes(store.get('binanceView', {}).walletPart) ? store.get('binanceView', {}).walletPart : 'all';
     const style = document.createElement('style');
     style.textContent = CSS_TEXT;
     document.head.append(style);
@@ -149,7 +151,7 @@ export class WalletPage {
     el.hidden = true;
     el.innerHTML = `<div class="modal-card wa-card" role="dialog" aria-modal="true" aria-label="Wallet" tabindex="-1">
       <div class="modal-head wa-head"><span>Wallet</span>
-        <div class="wa-seg" role="group" aria-label="Account"><button type="button" data-account="binance">Binance</button><button type="button" data-account="ibkr">IBKR</button><button type="button" data-account="mp2">MP2</button></div>
+        <div class="wa-seg" role="group" aria-label="Account"><button type="button" data-account="all">All</button><button type="button" data-account="binance">Binance</button><button type="button" data-account="ibkr">IBKR</button><button type="button" data-account="mp2">MP2</button></div>
         <div class="st-tabs" role="group"><button type="button" data-tab="profit">Profit calendar</button><button type="button" data-tab="coins"></button></div>
         <span style="flex:1"></span>
         <button type="button" class="tb-btn icon" data-do="hide" aria-label="Hide amounts">${EYE}</button>
@@ -159,6 +161,7 @@ export class WalletPage {
     this.body = $('.wa-body', el);
     $('[data-account="ibkr"]', el).hidden = !this.ibkr.on;
     this.mp2 = new Mp2View(this);
+    this.all = new AllView(this);
     el.addEventListener('mousedown', (e) => { if (e.target === el) this.close(); });
     el.addEventListener('click', (e) => this.onClick(e));
     // The app's own keys must not act behind the page.
@@ -189,22 +192,23 @@ export class WalletPage {
   /** The key was connected, replaced or removed: nothing of the earlier account stays. */
   reset() {
     this.run++;
-    this.held = this.earned = this.heldError = this.earnedError = null;
-    if (this.account !== 'binance') return;
+    this.held = this.earned = this.spot = this.heldError = this.earnedError = this.spotError = null;
+    if (this.account !== 'binance' && this.account !== 'all') return;
     this.day = null;
     if (!this.el.hidden) { this.paint(); this.load(); }
   }
 
   async load() {
     if (this.account === 'mp2') { this.mp2.load(); return; }
+    if (this.account === 'all') this.ibkr.load().then(() => this.all.load());
     if (this.account === 'ibkr') { this.ibkr.load(); return; }
     if (!this.connected()) return;
-    const run = this.run;
+    const run = this.run, mine = () => run === this.run && !this.el.hidden && (this.account === 'binance' || this.account === 'all');
     const read = async (name, call) => {
       try { const r = await this.ask(call()); if (run === this.run) { this[name] = r; this[`${name}Error`] = null; } } catch (e) { if (run === this.run) this[`${name}Error`] = e.message; }
-      if (run === this.run && !this.el.hidden) this.paint();
+      if (mine()) this.paint();
     };
-    await Promise.all([read('held', () => this.api.wallet()), read('earned', () => this.api.performance())]);
+    await Promise.all([read('held', () => this.api.wallet()), read('earned', () => this.api.performance()), this.api.spot && read('spot', () => this.api.spot())]);
   }
 
   onClick(e) {
@@ -214,6 +218,7 @@ export class WalletPage {
     const d = b.dataset;
     if (d.do?.startsWith('ib-')) { this.ibkr.act(d.do); return; }
     if (d.do?.startsWith('mp-')) { this.mp2.act(d.do, b); return; }
+    if (d.do?.startsWith('al-')) { this.all.act(d.do); this.el.querySelector(`[data-do="${d.do}"]`)?.focus({ preventScroll: true }); return; }
     if (d.account) {
       if (d.account === this.account) return;
       this.account = d.account;
@@ -222,6 +227,7 @@ export class WalletPage {
       this.paint();
       this.load();
     } else if (d.tab) this.tab = d.tab;
+    else if (d.part) { this.part = d.part; this.day = null; store.set('binanceView', { ...store.get('binanceView', {}), walletPart: d.part }); }
     else if (d.day) this.day = this.day === d.day ? null : d.day;
     else if (d.sym) { this.close(); this.onPick(d.sym); return; } else if (d.do === 'hide') store.set('binanceView', { ...store.get('binanceView', {}), hideAmounts: !this.hidden });
     else if (d.do === 'dust') this.allCoins = !this.allCoins;
@@ -230,7 +236,7 @@ export class WalletPage {
       this.y = x.getFullYear(); this.m = x.getMonth(); this.day = null;
     }
     this.paint();
-    const again = d.day ? `[data-day="${d.day}"]` : d.do ? `[data-do="${d.do}"]` : d.tab ? `[data-tab="${d.tab}"]` : d.account ? `[data-account="${d.account}"]` : null;
+    const again = d.day ? `[data-day="${d.day}"]` : d.do ? `[data-do="${d.do}"]` : d.tab ? `[data-tab="${d.tab}"]` : d.part ? `[data-part="${d.part}"]` : d.account ? `[data-account="${d.account}"]` : null;
     if (again) this.el.querySelector(again)?.focus({ preventScroll: true });
   }
 
@@ -252,17 +258,23 @@ export class WalletPage {
 
   // --- painting ---------------------------------------------------------------------------------
   paint() {
-    const ib = this.account === 'ibkr', mp = this.account === 'mp2';
+    const ib = this.account === 'ibkr', mp = this.account === 'mp2', all = this.account === 'all';
     this.unit = mp ? '₱' : ib ? this.ibkr.unit : '$';
     this.el.querySelector('[data-tab="coins"]').textContent = ib ? 'My holdings' : 'My coins';
     for (const b of this.el.querySelectorAll('[data-account]')) { b.classList.toggle('on', b.dataset.account === this.account); b.setAttribute('aria-pressed', String(b.dataset.account === this.account)); }
-    $('.st-tabs', this.el).hidden = mp || (ib && !this.ibkr.connected);
+    $('.st-tabs', this.el).hidden = mp || all || (ib && !this.ibkr.connected);
     for (const b of this.el.querySelectorAll('[data-tab]')) { b.classList.toggle('on', b.dataset.tab === this.tab); b.setAttribute('aria-pressed', String(b.dataset.tab === this.tab)); }
     const eye = this.el.querySelector('[data-do="hide"]');
     eye.classList.toggle('on', this.hidden);
     eye.title = this.hidden ? 'Show amounts' : 'Hide amounts';
     eye.setAttribute('aria-label', eye.title);
     const top = this.body.scrollTop;
+    if (all) {
+      this.all.paint();
+      this.body.scrollTop = top;
+      this.wireLine();
+      return;
+    }
     if (mp) {
       this.mp2.paint();
       this.body.scrollTop = top;
@@ -329,23 +341,70 @@ export class WalletPage {
     return Object.entries(net).reduce((s, [d, v]) => (d >= from && d <= today ? s + v : s), 0);
   }
 
+  /** Binance's daily profit in its parts, in dollars: { futures, coins, earn, net, from }, each { day: amount }; null before the futures are read. */
+  parts() {
+    const p = this.earned, s = this.spot;
+    if (!p) return null;
+    const sum = (o) => Object.values(o).reduce((x, v) => x + v, 0), futures = {}, coins = {}, earn = {}, net = {};
+    for (const [d, c] of Object.entries(p.days)) { const x = dayTotal(c); if (x) futures[d] = x.net; }
+    for (const [d, c] of Object.entries(s?.days || {})) coins[d] = sum(c);
+    for (const [d, c] of Object.entries(s?.earn || {})) earn[d] = sum(c);
+    for (const o of [futures, coins, earn]) for (const [d, v] of Object.entries(o)) net[d] = (net[d] || 0) + v;
+    return { futures, coins, earn, net, from: s?.from && s.from < p.from ? s.from : p.from };
+  }
+
   profitHtml() {
-    const p = this.earned;
-    if (!p) return this.wait(this.earnedError, 'Reading your last 90 days from Binance…');
-    const net = Object.fromEntries(Object.entries(p.days).map(([d, c]) => [d, dayTotal(c)?.net]).filter(([, v]) => v != null));
-    const today = p.today, todayNet = net[today] ?? 0, week = this.lastDays(net, today);
-    const shown = summaryOf(p.days, this.day ? (d) => d === this.day : (d) => d.startsWith(this.month));
-    const title = this.day ? dateOf(this.day).toLocaleDateString(locale, { weekday: 'long', day: 'numeric', month: 'long' }) : 'By coin this month';
-    const list = shown.coins.slice(0, this.day ? 40 : 12);
-    const lines = [['Realized profit', shown.pnl], ['Funding', shown.funding], ['Trading fees', shown.fees]].map(([l, v]) => `<tr><td><small>${l}</small></td><td class="${this.tone(v)}">${this.usd(v, true)}</td></tr>`).join('');
-    return `${this.earnedError ? `<p class="wa-note">Can't refresh: ${esc(this.earnedError)}</p>` : ''}
-      <div class="wa-tiles">${this.tile('Today', this.usd(todayNet, true), 'so far', this.tone(todayNet))}${this.tile('Last 7 days', this.usd(week, true), '', this.tone(week))}${this.monthTiles(net)}</div>
-      <div class="wa-cols"><div>${this.calendarHtml(net, today, p.from)}</div>
-        <div class="wa-side"><h4>${esc(title)}</h4><table class="wa-table"><tbody>${lines}<tr><td><b>Net</b></td><td><b class="${this.tone(shown.net)}">${this.usd(shown.net, true)}</b></td></tr></tbody></table>
-        ${list.length ? `<table class="wa-table" style="margin-top:12px"><thead><tr><th>Coin</th><th>Net</th></tr></thead><tbody>${list.map((c) => `<tr><td>${/^[\p{L}\p{N}_]+$/u.test(c.symbol) && c.symbol !== 'Other' ? `<button type="button" data-sym="BINANCEF:${esc(c.symbol)}" title="Open the chart">${esc(c.symbol)}</button>` : esc(c.symbol)}</td><td class="${this.tone(c.net)}">${this.usd(c.net, true)}</td></tr>`).join('')}</tbody></table>` : ''}
-        ${shown.coins.length > list.length ? `<p class="wa-note">And ${shown.coins.length - list.length} more</p>` : ''}</div></div>
+    const part = this.api.spot ? this.part : 'futures';
+    const pick = this.api.spot ? `<div class="wa-seg wl-part" role="group" aria-label="Part of Binance">${[['all', 'All Binance'], ['futures', 'Futures'], ['spot', 'Spot & Earn']].map(([k, l]) => `<button type="button" data-part="${k}" class="${k === part ? 'on' : ''}" aria-pressed="${k === part}">${esc(l)}</button>`).join('')}</div>` : '';
+    return pick + (part === 'spot' ? this.spotHtml() : this.futuresHtml(part === 'all'));
+  }
+
+  /** Tiles, calendar, the shown day or month beside it, and the line. lines: [[label, { day: amount }]]; coins: [{ symbol, net, chart }]. */
+  calendarPage({ net, from, today, lines, coins, title, notes }) {
+    const keep = this.day ? (d) => d === this.day : (d) => d.startsWith(this.month), sum = (o) => Object.entries(o).reduce((s, [d, v]) => (keep(d) ? s + v : s), 0);
+    const todayNet = net[today] ?? 0, week = this.lastDays(net, today), all = sum(net), list = coins.slice(0, this.day ? 40 : 12);
+    return `<div class="wa-tiles">${this.tile('Today', this.usd(todayNet, true), 'so far', this.tone(todayNet))}${this.tile('Last 7 days', this.usd(week, true), '', this.tone(week))}${this.monthTiles(net)}</div>
+      <div class="wa-cols"><div>${this.calendarHtml(net, today, from)}</div>
+        <div class="wa-side"><h4>${esc(this.day ? dateOf(this.day).toLocaleDateString(locale, { weekday: 'long', day: 'numeric', month: 'long' }) : title)}</h4><table class="wa-table"><tbody>${lines.map(([l, o]) => { const v = sum(o); return `<tr><td><small>${l}</small></td><td class="${this.tone(v)}">${this.usd(v, true)}</td></tr>`; }).join('')}<tr><td><b>Net</b></td><td><b class="${this.tone(all)}">${this.usd(all, true)}</b></td></tr></tbody></table>
+        ${list.length ? `<table class="wa-table" style="margin-top:12px"><thead><tr><th>Coin</th><th>Net</th></tr></thead><tbody>${list.map((c) => `<tr><td>${c.chart ? `<button type="button" data-sym="${esc(c.chart)}" title="Open the chart">${esc(c.symbol)}</button>` : esc(c.symbol)}</td><td class="${this.tone(c.net)}">${this.usd(c.net, true)}</td></tr>`).join('')}</tbody></table>` : ''}
+        ${coins.length > list.length ? `<p class="wa-note">And ${coins.length - list.length} more</p>` : ''}</div></div>
       ${this.lineHtml(net, today)}
-      <p class="wa-note">USD-M futures: closed trades, funding and trading fees, by your computer's date. Open positions and price changes of coins you hold aren't counted. Binance gives the last 3 months; days seen here are kept after that.</p>`;
+      ${notes.filter(Boolean).map((n) => `<p class="wa-note">${esc(n)}</p>`).join('')}`;
+  }
+
+  futuresHtml(whole) {
+    const p = this.earned, s = this.spot;
+    if (!p) return this.wait(this.earnedError, 'Reading your last 90 days from Binance…');
+    const parts = this.parts(), keep = this.day ? (d) => d === this.day : (d) => d.startsWith(this.month), shown = summaryOf(p.days, keep);
+    const plain = (x) => /^[\p{L}\p{N}_]+$/u.test(x) && x !== 'Other', futures = shown.coins.map((c) => ({ symbol: whole && plain(c.symbol) ? `${c.symbol} futures` : c.symbol, net: c.net, chart: plain(c.symbol) ? `BINANCEF:${c.symbol}` : null }));
+    const fail = this.earnedError ? `Can't refresh: ${this.earnedError}` : '';
+    if (whole) {
+      return this.calendarPage({ net: parts.net, from: parts.from, today: p.today, title: 'All of Binance this month', lines: [['Futures', parts.futures], ['Coins in Spot and Earn', parts.coins], ['Earn rewards', parts.earn]],
+        coins: [...futures, ...this.spotCoins(keep)].sort((a, b) => Math.abs(b.net) - Math.abs(a.net)),
+        notes: [fail, s ? '' : this.spotError ? `Spot and Earn can't be read: ${this.spotError}` : 'Reading Spot and Earn…', s ? `Spot and Earn count from ${this.dm(s.from)}; before that it's futures only. Open futures positions count once they're closed.` : ''] });
+    }
+    const by = (k) => Object.fromEntries(Object.entries(p.days).map(([d, c]) => [d, dayTotal(c)?.[k] || 0]));
+    return this.calendarPage({ net: parts.futures, from: p.from, today: p.today, title: 'By coin this month', lines: [['Realized profit', by('pnl')], ['Funding', by('funding')], ['Trading fees', by('fees')]], coins: futures,
+      notes: [fail, "USD-M futures: closed trades, funding and trading fees, by your computer's date. Open positions aren't counted. Binance gives the last 3 months; days seen here are kept after that."] });
+  }
+
+  /** What each coin in Spot and Earn made over some days, rewards included, largest first. */
+  spotCoins(keep) {
+    const by = new Map();
+    for (const o of [this.spot?.days, this.spot?.earn]) for (const [d, c] of Object.entries(o || {})) if (keep(d)) for (const [a, v] of Object.entries(c)) by.set(a, (by.get(a) || 0) + v);
+    return [...by].map(([a, net]) => ({ symbol: a, net, chart: /^[\p{L}\p{N}]+$/u.test(a) && !/^(USDT|USDC|FDUSD|BUSD|USD1|BFUSD|TUSD|DAI)$/.test(a) ? `BINANCE:${a}USDT` : null })).filter((c) => Math.abs(c.net) >= 0.005).sort((a, b) => Math.abs(b.net) - Math.abs(a.net));
+  }
+
+  spotHtml() {
+    const s = this.spot;
+    if (!s) return this.wait(this.spotError, 'Working out your Spot and Earn results from the last 30 days. The first time takes a little longer…');
+    const sum = (o) => Object.values(o).reduce((x, v) => x + v, 0), coins = {}, earn = {}, net = {};
+    for (const [d, c] of Object.entries(s.days)) { coins[d] = sum(c); net[d] = coins[d]; }
+    for (const [d, c] of Object.entries(s.earn)) { earn[d] = sum(c); net[d] = (net[d] || 0) + earn[d]; }
+    return this.calendarPage({ net, from: s.from, today: s.today, title: 'By coin this month', lines: [['Price changes of your coins', coins], ['Earn rewards', earn]], coins: this.spotCoins(this.day ? (d) => d === this.day : (d) => d.startsWith(this.month)),
+      notes: [this.spotError ? `Can't refresh: ${this.spotError}` : '', s.problems.length ? `Binance didn't give everything: ${s.problems.map((x) => `${x.part} (${x.message})`).join('; ')}` : '',
+        "Worked out from what you held at the start of each day and how prices moved, plus Earn rewards, so deposits and withdrawals aren't counted. A coin bought during the day counts from the next day, and selling later shows no separate profit. Close, but not exact. Binance gives the last 30 days; days seen here are kept after that.",
+        s.assumed ? "Binance's daily balances leave out flexible Earn, so earlier days use the amounts you have there now." : ''] });
   }
 
   /** The profit added up day by day, up to `end`. */

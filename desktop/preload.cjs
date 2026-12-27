@@ -19,6 +19,7 @@ contextBridge.exposeInMainWorld('wicklineDesktop', {
     trades: (symbol) => ipcRenderer.invoke('binance:trades', String(symbol)),
     wallet: () => ipcRenderer.invoke('binance:wallet'),
     performance: () => ipcRenderer.invoke('binance:performance'),
+    spot: () => ipcRenderer.invoke('binance:spot'),
   },
   // Interactive Brokers reports, read only (lib/ibkr.mjs): the page can hand over a token but never read it back.
   ibkr: {

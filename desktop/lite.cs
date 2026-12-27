@@ -383,6 +383,7 @@ static class Page
     trades: (symbol) => ask('trades', String(symbol)),
     wallet: () => ask('wallet'),
     performance: () => ask('performance'),
+    spot: () => ask('spot'),
   }), ibkr: Object.freeze({
     status: () => ask('ibkr:status'),
     connect: (keys) => ask('ibkr:connect', { token: String(keys && keys.token || ''), query: String(keys && keys.query || '') }),

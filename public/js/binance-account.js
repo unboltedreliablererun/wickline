@@ -1,4 +1,4 @@
-// The user's Binance account in the app, read only and only in the desktop app: a section in the
+// The user's Binance account in the app, read only and only in the desktop apps: a section in the
 // settings to connect a key, their own trades and entry price on Binance charts, and their position
 // and recent trades in the details under the watchlist (details.js). desktop/binance.mjs holds the
 // key and talks to Binance; this page only ever gets the figures.
@@ -9,7 +9,7 @@ import { $, esc, store, fixed, formatNumber, smartDecimals } from './util.js';
 import { locale } from './i18n.js';
 import { askConfirm } from './confirm-dialog.js';
 
-const api = globalThis.window?.wicklineDesktop?.binance;
+const api = globalThis.window?.wicklineDesktop?.binance || globalThis.window?.wicklineLite?.binance; // full app, Lite (desktop/lite.cs)
 const OVERVIEW_MS = 15000, TRADES_MS = 60000;
 const MAX_MARKS = 400;
 const isBinance = (s) => /^BINANCEF?:/.test(s || '');

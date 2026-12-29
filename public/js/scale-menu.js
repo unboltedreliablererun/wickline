@@ -17,6 +17,7 @@ const SECTIONS = [
   ]],
   ['app.scale.axis', [
     ['invert', 'app.scale.invert', 'check', (s) => !!s.invertScale],
+    ['left', 'Prices on the left', 'check', (s) => s.scaleSide === 'left', 'For this chart'],
     ['lock', 'app.scale.lock', 'check', (s) => !!s.lockScale, 'app.scale.lockHint'],
     ['fit', 'app.scale.fit', 'action', null, 'app.scale.fitHint'],
   ]],

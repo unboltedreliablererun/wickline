@@ -300,6 +300,9 @@ body[data-resizing] .cell { pointer-events: none; }
   border-radius: 50%; background: var(--panel-2); color: var(--text-strong); border: 1px solid var(--border);
   box-shadow: var(--shadow); opacity: 0.85; cursor: pointer;
 }
+/* The price scale on the left (chart-view.js, placeByScale). */
+.legend, .pane-legend { margin-left: var(--scale-left, 0px); }
+.cell.scale-left .cell-tools { right: 10px; }
 .to-latest:hover { opacity: 1; background: var(--accent-soft); color: var(--accent-text); }
 .cell-tools {
   position: absolute; top: 6px; right: 74px; z-index: 5;

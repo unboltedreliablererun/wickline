@@ -130,9 +130,9 @@ export class PriceAxisActions {
     const cell = v.el.getBoundingClientRect();
     const left = v.chart.priceScale('left').width();
     const width = v.chart.timeScale().width(), right = left + width;
-    const axis = v.chart.priceScale('right').width(), height = pane.getHeight();
+    const onLeft = v.state.scaleSide === 'left', axis = v.chart.priceScale(onLeft ? 'left' : 'right').width(), height = pane.getHeight();
     const x = e.clientX - r.left, y = e.clientY - pr.top;
-    if (width < 30 || axis <= 0 || height < 28 || x < left || x > right + axis || y < 0 || y >= height) { this.close(); return; }
+    if (width < 30 || axis <= 0 || height < 28 || x < (onLeft ? 0 : left) || x > right + (onLeft ? 0 : axis) || y < 0 || y >= height) { this.close(); return; }
     const titleWidth = Math.max(60, (v.chart.options?.()?.layout?.fontSize || 12) * 6);
     if (alertHit && width < titleWidth + axis + 32) { this.close(); return; }
     const price = axisPrice(v.main, y, v.meta.precision);
@@ -143,7 +143,8 @@ export class PriceAxisActions {
     this.button.title = t('chart.priceActions', { price: text });
     this.button.setAttribute('aria-label', this.button.title);
     // Keep quick-add available at an existing level, left of its title (including the chosen price).
-    this.root.style.left = `${r.left - cell.left + right - (alertHit ? titleWidth + axis + 32 : 28)}px`;
+    this.root.style.flexDirection = onLeft ? 'row-reverse' : ''; // the price first, then the plus
+    this.root.style.left = `${r.left - cell.left + (onLeft ? (alertHit ? left + titleWidth + 4 : 0) : right - (alertHit ? titleWidth + axis + 32 : 28))}px`;
     // Clip the label, not the price coordinate, at the pane's top and bottom.
     this.root.style.top = `${pr.top - cell.top + Math.max(12, Math.min(y, height - 12)) - 12}px`;
     this.value.style.width = `${axis}px`;

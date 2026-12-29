@@ -36,6 +36,7 @@ static class Program
     [DllImport("user32.dll")] static extern bool SetProcessDpiAwarenessContext(IntPtr value);
     [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr window);
     [DllImport("user32.dll")] static extern bool ShowWindow(IntPtr window, int command);
+    [DllImport("user32.dll")] static extern bool AllowSetForegroundWindow(int process);
 
     [STAThread]
     static int Main(string[] args)
@@ -46,12 +47,17 @@ static class Program
         AppDomain.CurrentDomain.AssemblyResolve += Files.Resolve;
         // One copy per data folder: a second one would get another address, and with it empty settings.
         bool first;
-        using (new Mutex(true, "Local\\WicklineLite-" + Files.Data.ToLowerInvariant().Aggregate(17L, (h, c) => h * 31 + c).ToString("x"), out first))
+        var name = "Local\\WicklineLite-" + Files.Data.ToLowerInvariant().Aggregate(17L, (h, c) => h * 31 + c).ToString("x");
+        using (new Mutex(true, name, out first))
+        using (var call = new EventWaitHandle(false, EventResetMode.AutoReset, name + "-show")) // "show yourself": also reaches a copy in the tray, which has no window to find
         {
-            if (!first) { ShowOther(); return 0; }
+            if (!first) { try { AllowSetForegroundWindow(-1); } catch { } call.Set(); ShowOther(); return 0; }
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
-            Application.Run(new MainWindow());
+            var window = new MainWindow();
+            var listen = ThreadPool.RegisterWaitForSingleObject(call, (s, late) => { try { window.BeginInvoke((Action)(() => Alert.Front(window))); } catch { } }, null, -1, false);
+            Application.Run(window);
+            listen.Unregister(null);
         }
         return Environment.ExitCode;
     }
@@ -285,7 +291,9 @@ sealed class MainWindow : Form
         Shown += async (s, e) => await Open();
         FormClosing += (s, e) =>
         {
-            if (Visible) SaveBounds();
+            if (Visible || opened) SaveBounds();
+            if (e.CloseReason == CloseReason.UserClosing && Program.Smoke == null && Tray.Keep(this)) { e.Cancel = true; return; } // a bot runs: it goes on in the tray
+            Tray.Quitting = true;
             if (e.CloseReason == CloseReason.UserClosing && opened && Program.Smoke == null && LastSync()) { e.Cancel = true; Hide(); }
         };
         FormClosed += (s, e) => server.Dispose();
@@ -311,6 +319,7 @@ sealed class MainWindow : Form
             await ShowPage();
             opened = true;
             Controls.Remove(note);
+            if (Program.Smoke == null) Tray.Start(this);
         }
         catch (Exception e) { Fail(e); }
     }
@@ -325,6 +334,8 @@ sealed class MainWindow : Form
     void Fail(Exception e)
     {
         if (e is AggregateException && e.InnerException != null) e = e.InnerException;
+        Tray.Quitting = true;
+        if (!Visible && opened) Alert.Front(this);
         if (Program.Smoke != null)
         {
             File.WriteAllText(Program.Smoke[0], "FAILED " + e);
@@ -367,12 +378,84 @@ sealed class MainWindow : Form
 }
 
 /// <summary>
+/// The icon next to the clock. Minimising puts the window there instead of in the taskbar, and the page goes on. While a
+/// bot runs (the page says so: "bot on"), the window's × does the same, and Windows doesn't put the PC to sleep by itself.
+/// </summary>
+static class Tray
+{
+    public static NotifyIcon Icon;
+    public static bool Quitting;
+    static bool busy, minimise = true, awake = true, told;
+
+    [DllImport("kernel32.dll")] static extern uint SetThreadExecutionState(uint flags);
+
+    static string ChoicesFile { get { return Path.Combine(Files.Data, "tray.txt"); } }
+
+    public static void Start(Form window)
+    {
+        try { var v = File.ReadAllText(ChoicesFile).Split(' '); minimise = v[0] != "0"; awake = v[1] != "0"; } catch { } // the first start
+        Make(window);
+        var menu = new ContextMenuStrip();
+        var open = menu.Items.Add("Open Wickline", null, (s, e) => Alert.Front(window));
+        open.Font = new Font(open.Font, FontStyle.Bold);
+        menu.Items.Add(new ToolStripSeparator());
+        menu.Items.Add(Choice("Minimise to the tray", minimise, on => minimise = on));
+        menu.Items.Add(Choice("Keep the PC awake while a bot runs", awake, on => awake = on));
+        menu.Items.Add(new ToolStripSeparator());
+        menu.Items.Add("Quit", null, (s, e) => { Quitting = true; window.Close(); });
+        Icon.ContextMenuStrip = menu;
+        window.Resize += (s, e) => { if (window.WindowState == FormWindowState.Minimized && minimise && window.Visible && !Quitting) window.BeginInvoke((Action)(() => { if (window.WindowState == FormWindowState.Minimized) window.Hide(); })); }; // looked at again: it may be coming back
+    }
+
+    public static void Make(Form window)
+    {
+        if (Icon != null) return;
+        Icon = new NotifyIcon { Icon = window.Icon, Text = Program.Name, Visible = true };
+        Icon.MouseClick += (s, e) => { if (e.Button == MouseButtons.Left) Alert.Front(window); };
+        Icon.BalloonTipClicked += (s, e) => Alert.Front(window);
+        window.FormClosed += (s, e) => { Icon.Visible = false; Icon.Dispose(); };
+    }
+
+    static ToolStripMenuItem Choice(string text, bool on, Action<bool> set)
+    {
+        var item = new ToolStripMenuItem(text) { CheckOnClick = true, Checked = on };
+        item.CheckedChanged += (s, e) =>
+        {
+            set(item.Checked);
+            Awake();
+            try { File.WriteAllText(ChoicesFile, (minimise ? "1" : "0") + " " + (awake ? "1" : "0")); } catch { }
+        };
+        return item;
+    }
+
+    /// <summary>The page says whether a bot runs.</summary>
+    public static void Busy(bool on)
+    {
+        busy = on;
+        if (Icon != null) Icon.Text = Program.Name + (on ? ": bot running" : "");
+        Awake();
+    }
+
+    static void Awake() { try { SetThreadExecutionState(0x80000000 | (busy && awake ? 1u : 0u)); } catch { } } // the screen may still go dark
+
+    /// <summary>The × was clicked. True: a bot runs, so the window only goes to the tray.</summary>
+    public static bool Keep(Form window)
+    {
+        if (!busy || Quitting || Icon == null) return false;
+        window.Hide();
+        if (!told) try { Icon.ShowBalloonTip(10000, "The bot is still running", "Wickline is here, next to the clock. To stop it, right-click the icon and choose Quit.", ToolTipIcon.None); } catch { }
+        told = true;
+        return true;
+    }
+}
+
+/// <summary>
 /// An alert as an ordinary Windows notification, by way of an icon in the notification area: that works without
 /// a Start menu shortcut. A click brings the app to the front. Where Windows shows none, Toast does.
 /// </summary>
 static class Alert
 {
-    static NotifyIcon icon;
+    static bool ready;
     static Action<bool> waiting; // the page's answer for the last notification, also when it's clicked late
     static bool shown;
 
@@ -390,10 +473,11 @@ static class Alert
         if (done != null) done(clicked);
     }
 
-    static void Front(Form window)
+    public static void Front(Form window)
     {
         try
         {
+            if (!window.Visible) window.Show(); // from the tray
             if (window.WindowState == FormWindowState.Minimized) ShowWindow(window.Handle, 9); // as it was, also maximised
             window.TopMost = true; // above the others even where Windows doesn't let a program take the front
             window.TopMost = false;
@@ -405,18 +489,17 @@ static class Alert
 
     public static void Show(Form window, string title, string body, Action<bool> done)
     {
-        if (icon == null)
+        if (!ready)
         {
-            icon = new NotifyIcon { Icon = window.Icon, Text = Program.Name, Visible = true };
-            icon.BalloonTipShown += (s, e) => shown = true;
-            icon.BalloonTipClicked += (s, e) => { shown = true; Front(window); End(true); };
-            icon.MouseClick += (s, e) => { if (e.Button == MouseButtons.Left) Front(window); };
-            window.FormClosed += (s, e) => { icon.Visible = false; icon.Dispose(); };
+            ready = true;
+            Tray.Make(window);
+            Tray.Icon.BalloonTipShown += (s, e) => shown = true;
+            Tray.Icon.BalloonTipClicked += (s, e) => { shown = true; End(true); };
         }
         End(false); // the one before
         waiting = done;
         shown = false;
-        try { icon.ShowBalloonTip(20000, Clip(title, 63), body.Trim().Length > 0 ? Clip(body, 250) : " ", ToolTipIcon.None); } catch { }
+        try { Tray.Icon.ShowBalloonTip(20000, Clip(title, 63), body.Trim().Length > 0 ? Clip(body, 250) : " ", ToolTipIcon.None); } catch { }
         var check = new System.Windows.Forms.Timer { Interval = 3000 };
         check.Tick += (s, e) =>
         {
@@ -550,6 +633,7 @@ static class Page
     disconnect: () => ask('ibkr:disconnect'),
     report: (again) => ask('ibkr:report', again === true),
   }),
+  running: (on) => chrome.webview.postMessage(on ? 'bot on' : 'bot off'),
   demo: Object.freeze({ ask: (name, arg) => ask('demo:' + String(name), arg) }),
   keys: Object.freeze({
     export: (password) => ask('keys:export', { password: String(password) }),
@@ -574,7 +658,7 @@ static class Page
         origin = started.Origin;
         CoreWebView2Environment.SetLoaderDllFolderPath(Files.App);
         environment = await CoreWebView2Environment.CreateAsync(null, Path.Combine(Files.Data, "webview"),
-            new CoreWebView2EnvironmentOptions("--autoplay-policy=no-user-gesture-required"));
+            new CoreWebView2EnvironmentOptions("--autoplay-policy=no-user-gesture-required --disable-background-timer-throttling --disable-renderer-backgrounding"));
         var core = main = await Add(window);
         if (Program.Smoke != null) core.NavigationCompleted += async (s, e) => await RunSmoke(window, core, e.IsSuccess);
         core.Navigate(origin + "/");
@@ -617,6 +701,7 @@ static class Page
                 var text = e.TryGetWebMessageAsString();
                 if (core == main && text == "sync on") syncing = true;
                 else if (core == main && text == "sync off") syncing = false;
+                else if (core == main && (text == "bot on" || text == "bot off")) Tray.Busy(text == "bot on");
                 else if (core == main && text == "sync closed" && finishing) window.BeginInvoke((Action)window.Close);
                 var part = text.Split(new[] { '\n' }, 4);
                 int number;

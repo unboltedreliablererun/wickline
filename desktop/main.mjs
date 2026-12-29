@@ -2,7 +2,7 @@
 // Runs the built-in server on this computer — so stocks, ETFs, forex and futures work without
 // any key, using the user's own internet connection — and shows the app in its own window.
 
-import { app, BrowserWindow, dialog, ipcMain, Menu, safeStorage, session, shell } from 'electron';
+import { app, BrowserWindow, dialog, ipcMain, Menu, powerSaveBlocker, safeStorage, session, shell, Tray } from 'electron';
 import { readFileSync, writeFileSync, mkdirSync, rmSync, readdirSync, copyFileSync, existsSync, renameSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -13,6 +13,7 @@ import { setupUpdater } from './updater.mjs';
 import { setupBinance } from './binance.mjs';
 import { setupIbkr } from '../lib/ibkr.mjs';
 import { setupDemo } from '../lib/binance-demo.mjs';
+import { setupTray } from './tray.mjs';
 import { setupToast } from './toast.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -71,6 +72,7 @@ app.setAppUserModelId('io.github.wickline.desktop'); // desktop notifications on
 
 let origin = null;
 let mainWindow = null;
+let tray = null; // desktop/tray.mjs
 
 async function startLocalServer() {
   const dataDir = path.join(app.getPath('userData'), 'history'); // downloaded history (lib/history.mjs)
@@ -126,8 +128,9 @@ function createMainWindow() {
     width: s.width || 1440, height: s.height || 900, x: s.x, y: s.y,
     minWidth: 820, minHeight: 560,
     title: 'Wickline', icon: ICON, backgroundColor: BG, show: false,
-    webPreferences,
+    webPreferences: { ...webPreferences, backgroundThrottling: false }, // the bot goes on in the tray
   });
+  if (!SMOKE) tray?.watch(win);
   if (s.maximized) win.maximize();
   win.once('ready-to-show', () => { if (!SMOKE) win.show(); });
   for (const ev of ['resize', 'move', 'close']) win.on(ev, () => saveState(win));
@@ -234,6 +237,7 @@ function runSmokeTest(win) {
 
 app.on('second-instance', () => {
   if (!mainWindow) return;
+  if (tray) { tray.show(); return; } // also out of the tray
   if (mainWindow.isMinimized()) mainWindow.restore();
   mainWindow.focus();
 });
@@ -264,6 +268,7 @@ app.whenReady().then(async () => {
   try { setupIbkr({ ipcMain, isAppUrl, safeStorage, dir: app.getPath('userData') }); } catch (e) { console.error('IBKR account:', e?.message); }
   // The bot's orders on Binance's Demo Trading, pretend money only: lib/binance-demo.mjs.
   try { setupDemo({ ipcMain, isAppUrl, safeStorage, dir: app.getPath('userData') }); } catch (e) { console.error('Binance demo:', e?.message); }
+  try { if (!SMOKE) tray = setupTray({ app, Tray, Menu, powerSaveBlocker, ipcMain, isAppUrl, getWindow: () => mainWindow, icon: ICON, dir: app.getPath('userData') }); } catch (e) { console.error('Tray:', e?.message); }
   // Alert notifications: desktop/toast.mjs.
   setupToast({ ipcMain, isAppUrl, getWindow: () => mainWindow, icon: ICON });
   mainWindow = createMainWindow();

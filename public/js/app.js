@@ -54,6 +54,7 @@ import { SymbolDetails } from './details.js';
 import { Shortcuts } from './shortcuts.js';
 import { Sync, isSyncKey } from './sync.js';
 import { KeyFileSettings } from './key-file.js';
+import { setupWakeHelp } from './wake-help.js';
 import { BotPage } from './bot.js';
 import { BinanceAccountView } from './binance-account.js';
 import { initHistoryUI, openHistorySettings } from './history-ui.js';
@@ -2048,6 +2049,8 @@ if (!POPOUT) {
     if (ids.includes('sync')) sync.adopt(); // it asks what to do with the setups, as after typing the token
   } });
 }
+
+if (!POPOUT) setupWakeHelp();
 
 // Trades a strategy by itself with pretend money (js/bot.js).
 if (!POPOUT) new BotPage({ watchlist: () => watchSymbols, onPick: (full) => activeView?.setSymbol(full), view: () => activeView, toast }); // eslint-disable-line no-new

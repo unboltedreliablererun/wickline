@@ -3,6 +3,25 @@
 
 export const MORE_STRATEGIES = [
   {
+    label: 'EMA 9/21 Both Ways',
+    code: `// The best known pair of averages: long while the fast one is above the slow one, short while it is below.
+// Many trades and many small losses in quiet markets; it lives off the long moves.
+strategy('EMA 9/21 Both Ways', { commission: 0.1 });
+
+const fastLength = input('Fast EMA', 9, { min: 1 });
+const slowLength = input('Slow EMA', 21, { min: 2 });
+const shorts = input('Also go short', true);
+
+const fast = ta.ema(close, fastLength), slow = ta.ema(close, slowLength);
+plot(fast, { title: 'Fast EMA', color: '#FFB300' });
+plot(slow, { title: 'Slow EMA', color: '#4FA3F7', width: 2 });
+
+const up = ta.crossover(fast, slow), down = ta.crossunder(fast, slow);
+strategy.entry('Long', 'long', up);
+if (shorts) strategy.entry('Short', 'short', down); else strategy.close('Long', down);
+`,
+  },
+  {
     label: 'Golden/Death Cross + ATR stop',
     code: `// Golden Cross with two additions: it can also go short on the death cross, and every trade has a
 // stop a few ATR away that follows the price, because the crossing back comes late.
@@ -188,6 +207,7 @@ plot(ll, { title: 'Swing low', color: '#34B886', style: 'step' });
  * to May 2025, with 0.05% fee, 0.05% slippage and funding, no leverage: [[% a year, largest drop %] for 1H, 4H, 1D].
  */
 export const TESTED = {
+  'EMA 9/21 Both Ways': [[-58, 90], [40, 30], [18, 52]],
   'EMA Cross Strategy': [[-36, 68], [2, 16], [-3, 12]],
   'RSI Mean Reversion': [[-16, 49], [-11, 38], [2, 24]],
   'Breakout + Trailing Stop': [[-32, 70], [-14, 42], [0, 10]],

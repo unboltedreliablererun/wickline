@@ -91,7 +91,7 @@ export class BotEngine {
   /** A row of the journal. */
   note(text, kind, more = {}) { this.journal.push({ t: this.now(), kind, text, ...more }); if (this.journal.length > MAX_JOURNAL) this.journal.splice(0, this.journal.length - MAX_JOURNAL); this.noted = true; }
 
-  say(text, kind = 'info', more) { this.note(text, kind, more); this.state.log.unshift({ t: this.now(), text, kind }); this.state.log.length = Math.min(this.state.log.length, MAX_LOG); this.onEvent({ kind: 'log', text }); }
+  say(text, kind = 'info', more) { this.note(text, kind, more); this.state.log.unshift({ t: this.now(), text, kind, ...(more?.symbol ? { symbol: more.symbol } : {}) }); this.state.log.length = Math.min(this.state.log.length, MAX_LOG); this.onEvent({ kind: 'log', text, tone: kind, symbol: more?.symbol }); }
 
   /** The last closed candle's start; a few seconds are left for Binance to finish it. */
   get due() { const f = this.frame; return (Math.floor((this.now() / 1000 - 3) / f) - 1) * f; }
@@ -109,12 +109,12 @@ export class BotEngine {
     return this.btc.gap;
   }
 
-  /** One coin after its candle closed. */
+  /** One coin after its candle closed. → { signals: the sides it wants to open now, side: the strategy's own position } */
   async check(symbol) {
     const due = this.due, f = this.frame, got = await this.candles(symbol), bars = got.filter((b) => b.time <= due), live = got.at(-1);
     const last = bars.at(-1);
     if (!last || last.time < due) throw new Error('the candle isn\'t there yet');
-    if (bars.length < 60) { this.state.seen[symbol] = due; this.say(`${symbol}: too new, not enough candles`, 'warn'); return; }
+    if (bars.length < 60) { this.state.seen[symbol] = due; this.say(`${symbol}: too new, not enough candles`, 'warn', { symbol }); return null; }
     const report = await this.run(bars, symbol), next = report.next;
     // For the filter and the log; read before the candle counts as done, so that a failed read is tried again.
     if (symbol === 'BTCUSDT') this.btc = { due, gap: gapOf(bars) };
@@ -152,6 +152,7 @@ export class BotEngine {
       if (mine().some((p) => p.id === l.id) || l.time * 1000 <= (this.state.left[symbol] ?? 0)) continue;
       await this.open(symbol, l.id, l.side, price, next.exits, 1, facts, true);
     }
+    return { signals: entries.map((o) => o.dir), side: next.lots.at(-1)?.side ?? null, since: next.lots.at(-1)?.time ?? null };
   }
 
   async open(symbol, id, side, price, exits, share = 1, facts = null, joined = false) {

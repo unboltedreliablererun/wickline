@@ -2050,7 +2050,7 @@ if (!POPOUT) {
 }
 
 // Trades a strategy by itself with pretend money (js/bot.js).
-if (!POPOUT) new BotPage({ watchlist: () => watchSymbols, onPick: (full) => activeView?.setSymbol(full), toast }); // eslint-disable-line no-new
+if (!POPOUT) new BotPage({ watchlist: () => watchSymbols, onPick: (full) => activeView?.setSymbol(full), view: () => activeView, toast }); // eslint-disable-line no-new
 
 /** The chart's symbol into the shown watchlist, or out of it. */
 function watchChart(add) {

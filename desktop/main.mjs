@@ -13,6 +13,7 @@ import { setupUpdater } from './updater.mjs';
 import { setupBinance } from './binance.mjs';
 import { setupIbkr } from '../lib/ibkr.mjs';
 import { setupDemo } from '../lib/binance-demo.mjs';
+import { setupLive } from '../lib/binance-live.mjs';
 import { setupTray } from './tray.mjs';
 import { setupToast } from './toast.mjs';
 
@@ -268,6 +269,8 @@ app.whenReady().then(async () => {
   try { setupIbkr({ ipcMain, isAppUrl, safeStorage, dir: app.getPath('userData') }); } catch (e) { console.error('IBKR account:', e?.message); }
   // The bot's orders on Binance's Demo Trading, pretend money only: lib/binance-demo.mjs.
   try { setupDemo({ ipcMain, isAppUrl, safeStorage, dir: app.getPath('userData') }); } catch (e) { console.error('Binance demo:', e?.message); }
+  // And with real money, a key and limits of its own: lib/binance-live.mjs.
+  try { setupLive({ ipcMain, isAppUrl, safeStorage, dir: app.getPath('userData') }); } catch (e) { console.error('Binance live:', e?.message); }
   try { if (!SMOKE) tray = setupTray({ app, Tray, Menu, powerSaveBlocker, ipcMain, isAppUrl, getWindow: () => mainWindow, icon: ICON, dir: app.getPath('userData') }); } catch (e) { console.error('Tray:', e?.message); }
   // Alert notifications: desktop/toast.mjs.
   setupToast({ ipcMain, isAppUrl, getWindow: () => mainWindow, icon: ICON });

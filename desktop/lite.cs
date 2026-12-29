@@ -635,6 +635,7 @@ static class Page
   }),
   running: (on) => chrome.webview.postMessage(on ? 'bot on' : 'bot off'),
   demo: Object.freeze({ ask: (name, arg) => ask('demo:' + String(name), arg) }),
+  live: Object.freeze({ ask: (name, arg) => ask('live:' + String(name), arg) }),
   keys: Object.freeze({
     export: (password) => ask('keys:export', { password: String(password) }),
     import: (file) => ask('keys:import', { text: String(file.text), password: String(file.password) }),

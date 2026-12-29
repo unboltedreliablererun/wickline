@@ -32,6 +32,8 @@ contextBridge.exposeInMainWorld('wicklineDesktop', {
   running: (on) => ipcRenderer.send('running', on === true),
   // The bot on Binance's Demo Trading (lib/binance-demo.mjs has the list of what can be asked).
   demo: { ask: (name, arg) => ipcRenderer.invoke(`demo:${String(name)}`, arg) },
+  // The same with real money (lib/binance-live.mjs).
+  live: { ask: (name, arg) => ipcRenderer.invoke(`live:${String(name)}`, arg) },
   // An alert's pop-up (desktop/toast.mjs): answers { clicked } once it is gone.
   notify: (title, body) => ipcRenderer.invoke('notify', { title: String(title), body: String(body) }),
   onUpdateStatus: (fn) => { ipcRenderer.on('update:status', (_e, s) => fn(s)); },

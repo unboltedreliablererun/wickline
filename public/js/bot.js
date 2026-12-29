@@ -13,7 +13,7 @@ import { downloadFile } from './csv.js';
 import { $, esc, store, fixed, formatNumber, smartDecimals } from './util.js';
 import { locale } from './i18n.js';
 
-const STEP_MS = 4000, GAP_MS = 250, BARS = 1000;
+const STEP_MS = 4000, GAP_MS = 250, BARS = 1000, WARM_UP = 450; // WARM_UP: candles before the test's start that go into the review file
 const ICON = '<svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><g fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="4.5" y="8" width="15" height="11" rx="2.5"/><path d="M12 8V4.5M2.5 12.5v3M21.5 12.5v3M9 16h6"/></g><circle cx="9.2" cy="12.4" r="1.3" fill="currentColor"/><circle cx="14.8" cy="12.4" r="1.3" fill="currentColor"/><circle cx="12" cy="3.8" r="1.3" fill="currentColor"/></svg>';
 const nameOf = (code) => /^\s*strategy\(\s*(['"])(.*?)\1/m.exec(code)?.[2] || '';
 const cls = (v) => (v > 0 ? 'up' : v < 0 ? 'down' : '');
@@ -44,7 +44,8 @@ export class BotPage {
     this.state = { ...newState(cleanConfig(saved?.config)), ...(ok ? saved : {}), config: cleanConfig(saved?.config) };
     this.on = false;
     this.opts = { sound: true, popup: true, ...store.get('botView', {}) };
-    this.engine = new BotEngine({ state: this.state, broker: practiceBroker, candles: (s) => this.candles(s), run: (b, s) => this.run(b, s), onEvent: (e) => this.onEvent(e) });
+    const journal = ok ? store.get('botJournal', []) : [];
+    this.engine = new BotEngine({ state: this.state, journal: Array.isArray(journal) ? journal : [], broker: practiceBroker, candles: (s) => this.candles(s), run: (b, s) => this.run(b, s), onEvent: (e) => this.onEvent(e) });
     this.stream = new QuoteStream((full, q) => { const s = full.slice(9); if (this.on && q.price > 0) { this.engine.price(s, q.price).then(() => this.save()); this.soon(); } });
     const style = document.createElement('style');
     style.textContent = CSS_TEXT;
@@ -71,6 +72,7 @@ export class BotPage {
       e.stopPropagation();
       if (e.key === 'Escape') { e.preventDefault(); this.close(); }
     }, true);
+    addEventListener('pagehide', () => { if (this.on) this.save(true); }); // the last seconds count for a trailing stop
     if (ok && saved.running) this.start(true); // it was running when the app was closed
   }
 
@@ -90,8 +92,8 @@ export class BotPage {
     return r.strategy;
   }
 
-  async candles(symbol) {
-    const list = await binanceGet('BINANCEF', `/fapi/v1/klines?symbol=${encodeURIComponent(symbol)}&interval=${this.state.config.tf}&limit=${BARS}`);
+  async candles(symbol, limit = BARS, before = 0) {
+    const list = await binanceGet('BINANCEF', `/fapi/v1/klines?symbol=${encodeURIComponent(symbol)}&interval=${this.state.config.tf}&limit=${limit}${before ? `&endTime=${before * 1000 - 1}` : ''}`);
     return list.map((k) => ({ time: Math.floor(k[0] / 1000), open: +k[1], high: +k[2], low: +k[3], close: +k[4], volume: +k[5] }));
   }
 
@@ -117,7 +119,7 @@ export class BotPage {
       }
       this.on = true;
       this.state.started ??= Date.now();
-      if (!again) this.engine.say(`Started: ${this.chosen().label}, ${this.state.config.tf.toUpperCase()}, ${this.state.config.coins.length} coins`);
+      if (!again) this.engine.say(`Started: ${this.chosen().label}, ${this.state.config.tf.toUpperCase()}, ${this.state.config.coins.length} coins`, 'info', { event: 'start', config: { ...this.state.config } });
       this.save(true);
       this.loop();
     } catch (e) { this.error = e.message; this.free?.(); this.free = null; } finally { this.starting = false; this.paint(); }
@@ -129,7 +131,7 @@ export class BotPage {
     this.stream.stop();
     this.free?.();
     this.free = null;
-    this.engine.say(this.state.positions.length ? 'Stopped. Open positions are kept but not watched' : 'Stopped');
+    this.engine.say(this.state.positions.length ? 'Stopped. Open positions are kept but not watched' : 'Stopped', 'info', { event: 'stop' });
     this.save(true);
     this.paint();
   }
@@ -139,13 +141,16 @@ export class BotPage {
     if (!this.on || this.looping) return;
     this.looping = true;
     try {
+      this.engine.alive();
       this.engine.newDay();
       for (const symbol of this.engine.waiting()) {
         if (!this.on) break;
         if ((this.retry?.get(symbol) ?? 0) > Date.now()) continue;
         try { await this.engine.check(symbol); this.retry?.delete(symbol); this.trouble = null; } catch (e) {
           (this.retry ||= new Map()).set(symbol, Date.now() + 30000);
-          this.trouble = `${symbol}: ${e.message}`;
+          const text = `${symbol}: ${e.message}`, due = this.engine.due;
+          if ((this.told ||= {})[symbol] !== due) { this.told[symbol] = due; this.engine.note(text, 'error', { symbol }); } // once per candle
+          this.trouble = text;
         }
         this.save();
         this.soon();
@@ -172,6 +177,22 @@ export class BotPage {
     if (!now && Date.now() - (this.savedAt || 0) < 5000) return;
     this.savedAt = Date.now();
     store.set('bot', { ...this.state, running: this.on });
+    if (this.engine.noted) { this.engine.noted = false; store.set('botJournal', this.engine.journal); }
+  }
+
+  /** Everything needed to judge the test later, in one file: settings, trades, all signals, balance, and the candles of the time, so that other settings can be tried on the same weeks. */
+  async review() {
+    const s = this.state, c = s.config, f = this.engine.frame, eq = this.engine.equity, first = Math.min(s.started || Date.now(), s.trades[0]?.t0 ?? Infinity) / 1000, from = Math.floor(first / f) * f - WARM_UP * f;
+    const coins = [...new Set([...c.coins, ...s.trades.map((t) => t.symbol)])], candles = {}, missing = [];
+    for (const symbol of coins) {
+      try {
+        let bars = await this.candles(symbol, 1500);
+        for (let i = 0; i < 3 && bars.length && bars[0].time > from; i++) { const more = await this.candles(symbol, 1500, bars[0].time); if (!more.length) break; bars = [...more, ...bars]; }
+        candles[symbol] = bars.filter((b) => b.time >= from && b.time <= this.engine.due).map((b) => [b.time, b.open, b.high, b.low, b.close, b.volume]);
+      } catch { missing.push(symbol); }
+    }
+    return { app: 'wickline-bot-review', version: 1, made: new Date().toISOString(), timezone: Intl.DateTimeFormat().resolvedOptions().timeZone, mode: 'practice', cost: COST, config: c, strategy: this.chosen()?.code ?? null,
+      started: s.started, uptime: this.engine.uptime(), runs: s.runs, balance: s.balance, equity: eq, stats: statsOf(s, eq), positions: s.positions, trades: s.trades, points: s.points, journal: this.engine.journal, candles, missing };
   }
 
   // --- the page --------------------------------------------------------------------------------------
@@ -197,14 +218,14 @@ export class BotPage {
   }
 
   liveHtml() {
-    const s = this.state, c = s.config, eq = this.engine.equity, st = statsOf(s, eq), all = eq - c.balance, used = s.trades.length || s.positions.length || s.started;
+    const s = this.state, c = s.config, eq = this.engine.equity, st = statsOf(s, eq), all = eq - c.balance, used = s.trades.length || s.positions.length || s.started, up = this.engine.uptime();
     const next = new Date((this.engine.due + 2 * this.engine.frame) * 1000).toLocaleTimeString(locale, { hour: '2-digit', minute: '2-digit' });
     const status = this.starting ? 'Starting…' : this.on ? (s.day?.stopped ? 'Stopped for today: daily loss limit reached' : this.engine.waiting().length ? 'Reading charts…' : `Watching ${c.coins.length} coins, next candle at ${next}`) : s.positions.length ? 'Not running: open positions aren\'t watched' : 'Not running';
     const tile = (l, v, k = '') => `<div><span>${l}</span><b class="${k}">${v}</b></div>`;
     return `<div style="display:grid;gap:12px"><div class="bt-bar"><span class="bt-tag${this.on ? ' on' : ''}">${this.on ? 'Running' : 'Off'}</span><p><b>${esc(status)}</b><small>Pretend money on live Binance Futures prices. It works while the app is open and the PC is awake.</small></p>
       ${s.positions.length && this.on ? '<button type="button" class="btn-ghost" data-do="close-all">Close all</button>' : ''}<button type="button" class="${this.on ? 'btn-ghost' : 'btn-primary'}" data-do="${this.on ? 'stop' : 'start'}"${this.starting ? ' disabled' : ''}>${this.on ? 'Stop' : 'Start'}</button></div>
       ${this.error ? `<p class="bt-note bad" role="alert">${esc(this.error)}</p>` : this.trouble && this.on ? `<p class="bt-note">Trying again soon: ${esc(this.trouble)}</p>` : ''}
-      ${used ? `<div class="bt-tiles">${tile('Balance (USDT)', formatNumber(eq, 2))}${tile('Profit / loss', `${signed(all)} (${signed((all / c.balance) * 100)}%)`, cls(all))}${tile('Trades closed', st.trades)}${tile('Winners', st.winRate == null ? '—' : `${fixed(st.winRate, 0)}%`)}${tile('Profit factor', st.factor == null ? '—' : fixed(st.factor, 2))}${tile('Largest drop', `${fixed(st.drawdown, 1)}%`)}</div>${this.lineHtml(eq)}` : ''}</div>`;
+      ${used ? `<div class="bt-tiles">${tile('Balance (USDT)', formatNumber(eq, 2))}${tile('Profit / loss', `${signed(all)} (${signed((all / c.balance) * 100)}%)`, cls(all))}${tile('Trades closed', st.trades)}${tile('Winners', st.winRate == null ? '—' : `${fixed(st.winRate, 0)}%`)}${tile('Profit factor', st.factor == null ? '—' : fixed(st.factor, 2))}${tile('Largest drop', `${fixed(st.drawdown, 1)}%`)}${up == null ? '' : tile('Time running', `${fixed(up * 100, 0)}%`)}</div>${this.lineHtml(eq)}` : ''}</div>`;
   }
 
   lineHtml(eq) {
@@ -236,7 +257,7 @@ export class BotPage {
     return `<div style="display:grid;gap:14px">${open ? `<div><h4>Open positions (${s.positions.length})</h4><div class="bt-scroll"><table><tr><th>Coin</th><th>Side</th><th>Size (USDT)</th><th>Entry</th><th>Now</th><th>Stop</th><th>Target</th><th>Profit / loss</th><th>Since</th></tr>${open}</table></div></div>` : ''}
       ${done ? `<div><h4>Closed trades (${s.trades.length})</h4><div class="bt-scroll"><table><tr><th>Coin</th><th>Side</th><th>In</th><th>Out</th><th>Profit / loss</th><th>Why</th><th>Closed</th></tr>${done}</table></div></div>` : ''}
       ${s.log.length ? `<div><h4>What it did</h4><div class="bt-log">${s.log.slice(0, 100).map((l) => `<div class="${l.kind}"><span>${when(l.t)}</span>${esc(l.text)}</div>`).join('')}</div></div>` : ''}
-      ${s.trades.length || s.log.length ? `<div style="display:flex;gap:8px">${s.trades.length ? '<button type="button" class="btn-ghost" data-do="csv">Download trades (CSV)</button>' : ''}${this.on ? '' : '<button type="button" class="btn-ghost" data-do="reset">Start over</button>'}</div>` : ''}</div>`;
+      ${s.trades.length || s.log.length ? `<div style="display:flex;flex-wrap:wrap;align-items:center;gap:8px"><button type="button" class="btn-primary" data-do="review"${this.making ? ' disabled' : ''}>${this.making ? 'Collecting…' : 'Download review file'}</button>${s.trades.length ? '<button type="button" class="btn-ghost" data-do="csv">Download trades (CSV)</button>' : ''}${this.on ? '' : '<button type="button" class="btn-ghost" data-do="reset">Start over</button>'}</div><p class="bt-note">The review file holds the settings, every trade and signal, also the skipped ones, the balance, and the strategy's code and candles. No keys or account details.</p>` : ''}</div>`;
   }
 
   onChange(e) {
@@ -251,6 +272,8 @@ export class BotPage {
     const s = this.state, before = s.config, c = cleanConfig({ ...before, ...change });
     if (c.balance !== before.balance) { if (s.trades.length || s.positions.length) { this.toast('Press "Start over" first to change the starting balance'); c.balance = before.balance; } else s.balance = c.balance; }
     if (c.tf !== before.tf || c.strategy !== before.strategy) s.seen = {};
+    const changed = Object.keys(c).filter((k) => String(c[k]) !== String(before[k]));
+    if (changed.length && s.started) this.engine.note(`Settings changed: ${changed.join(', ')}`, 'info', { event: 'settings', from: Object.fromEntries(changed.map((k) => [k, before[k]])), to: Object.fromEntries(changed.map((k) => [k, c[k]])) });
     s.config = c;
     this.error = problemOf(c);
     this.save(true);
@@ -269,13 +292,24 @@ export class BotPage {
     else if (what === 'coins-list') {
       const coins = this.watchlist().filter((s) => /^BINANCEF?:.+(USDT|USDC)$/.test(s)).map((s) => s.replace(/^BINANCEF?:/, ''));
       if (coins.length) this.setConfig({ coins }); else this.toast('No Binance coins in this watchlist');
+    } else if (what === 'review') {
+      if (this.making) return;
+      this.making = true;
+      this.paint(true);
+      try {
+        const r = await this.review();
+        downloadFile(`wickline-bot-review-${new Date().toLocaleDateString('sv')}.json`, JSON.stringify(r), 'application/json');
+        this.toast(r.missing.length ? `Saved, but without the candles of ${r.missing.length} coins: try again later for a complete file` : 'Review file saved');
+      } finally { this.making = false; this.paint(true); }
     } else if (what === 'csv') {
-      downloadFile(`wickline-bot-${new Date().toLocaleDateString('sv')}.csv`, ['Coin,Side,Quantity,Entry,Exit,Opened,Closed,Profit USDT,Profit %,Fees,Why', ...this.state.trades.map((t) => [t.symbol, t.side, t.qty, t.in, t.out, new Date(t.t0).toISOString(), new Date(t.t1).toISOString(), t.pnl.toFixed(4), t.pct.toFixed(3), t.fees.toFixed(4), `"${String(t.why).replace(/"/g, '""')}"`].join(','))].join('\n'), 'text/csv');
+      downloadFile(`wickline-bot-${new Date().toLocaleDateString('sv')}.csv`, ['Coin,Side,Quantity,Entry,Exit,Opened,Closed,Profit USDT,Profit %,Fees,Furthest up %,Furthest down %,Strategy,Timeframe,Leverage,Why', ...this.state.trades.map((t) => [t.symbol, t.side, t.qty, t.in, t.out, new Date(t.t0).toISOString(), new Date(t.t1).toISOString(), t.pnl.toFixed(4), t.pct.toFixed(3), t.fees.toFixed(4), t.up?.toFixed(3) ?? '', t.down?.toFixed(3) ?? '', `"${String(this.chosen(t.by)?.label ?? t.by ?? '').replace(/^Strategy: /, '').replace(/"/g, '""')}"`, t.tf ?? '', t.lev ?? '', `"${String(t.why).replace(/"/g, '""')}"`].join(','))].join('\n'), 'text/csv');
     } else if (what === 'reset') {
-      if (!await askConfirm('Start over with the starting balance? The practice trades are deleted.', { ok: 'Start over' })) return;
+      if (!await askConfirm('Start over with the starting balance? The practice trades and the journal are deleted: download the review file first if you want to keep them.', { ok: 'Start over' })) return;
       const c = this.state.config;
       for (const k of Object.keys(this.state)) delete this.state[k];
       Object.assign(this.state, newState(c));
+      this.engine.journal.length = 0;
+      this.engine.noted = true;
       this.save(true);
       this.paint();
     }

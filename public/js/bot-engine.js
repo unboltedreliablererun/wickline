@@ -11,7 +11,7 @@ export const BOT_DEFAULTS = Object.freeze({
 });
 export const FRAMES = Object.freeze({ '15m': 900, '1h': 3600, '4h': 14400, '1d': 86400 });
 export const COST = Object.freeze({ commission: 0.05, slippage: 0.05 }); // % per fill: Binance futures' ordinary taker fee, and a little lost on the price
-const MAX_TRADES = 1000, MAX_LOG = 200, MAX_POINTS = 2000, LATE = 0.25;
+const MAX_TRADES = 1000, MAX_LOG = 200, MAX_POINTS = 4000, MAX_JOURNAL = 5000, MAX_RUNS = 500, LATE = 0.25; // a month is about 2,900 points
 const pct = (v, lo, hi, def) => (Number.isFinite(Number(v)) && v !== '' && v !== null ? Math.min(hi, Math.max(lo, Number(v))) : def);
 
 /** Settings made safe. */
@@ -32,7 +32,7 @@ export function problemOf(c) {
   return null;
 }
 
-export const newState = (config) => ({ config, balance: config.balance, started: null, positions: [], trades: [], log: [], points: [], seen: {}, left: {}, day: null, seq: 0 });
+export const newState = (config) => ({ config, balance: config.balance, started: null, positions: [], trades: [], log: [], points: [], runs: [], seen: {}, left: {}, day: null, seq: 0 });
 
 /** Fills at the live price, a little worse, with the fee: pretend money. */
 export const practiceBroker = {
@@ -57,9 +57,10 @@ export function levelsOf(p, safety) {
 }
 
 export class BotEngine {
-  /** run(bars) → the backtest's report of the strategy; candles(symbol) → its last bars, oldest first; onEvent({ kind, ... }). */
-  constructor({ state, broker, candles, run, now = Date.now, onEvent = () => {} }) {
-    Object.assign(this, { state, broker, candles, run, now, onEvent });
+  /** journal: every event with its figures, for a review later; the log is the short version on the page.
+      run(bars) → the backtest's report of the strategy; candles(symbol) → its last bars, oldest first; onEvent({ kind, ... }). */
+  constructor({ state, broker, candles, run, now = Date.now, onEvent = () => {}, journal = [] }) {
+    Object.assign(this, { state, broker, candles, run, now, onEvent, journal });
     this.prices = new Map();
     this.busy = new Set(); // positions being closed
   }
@@ -69,7 +70,10 @@ export class BotEngine {
   profit(p, price = this.prices.get(p.symbol) ?? p.last ?? p.price) { return (p.side === 'long' ? price - p.price : p.price - price) * p.qty; }
   get equity() { return this.state.balance + this.state.positions.reduce((s, p) => s + this.profit(p), 0); }
 
-  say(text, kind = 'info') { this.state.log.unshift({ t: this.now(), text, kind }); this.state.log.length = Math.min(this.state.log.length, MAX_LOG); this.onEvent({ kind: 'log', text }); }
+  /** A row of the journal. */
+  note(text, kind, more = {}) { this.journal.push({ t: this.now(), kind, text, ...more }); if (this.journal.length > MAX_JOURNAL) this.journal.splice(0, this.journal.length - MAX_JOURNAL); this.noted = true; }
+
+  say(text, kind = 'info', more) { this.note(text, kind, more); this.state.log.unshift({ t: this.now(), text, kind }); this.state.log.length = Math.min(this.state.log.length, MAX_LOG); this.onEvent({ kind: 'log', text }); }
 
   /** The last closed candle's start; a few seconds are left for Binance to finish it. */
   get due() { const f = this.frame; return (Math.floor((this.now() / 1000 - 3) / f) - 1) * f; }
@@ -93,6 +97,7 @@ export class BotEngine {
         if (long ? b.low <= stop : b.high >= stop) { await this.close(p, long ? Math.min(stop, b.open) : Math.max(stop, b.open), why); break; }
         if (target != null && (long ? b.high >= target : b.low <= target)) { await this.close(p, target, 'Take profit'); break; }
         p.best = long ? Math.max(p.best, b.high) : Math.min(p.best, b.low);
+        p.worst = long ? Math.min(p.worst ?? p.price, b.low) : Math.max(p.worst ?? p.price, b.high);
       }
       p.checked = (due + f) * 1000;
       p.exits = next.exits;
@@ -107,7 +112,7 @@ export class BotEngine {
     const late = this.now() / 1000 - (due + f) > f * LATE;
     for (const o of entries) {
       if (mine().some((p) => p.id === o.id) || next.lots.some((l) => l.id === o.id && l.side === o.dir)) continue; // in already
-      if (late && !this.c.join) { this.say(`${symbol}: ${o.dir} signal missed, the app wasn't running when it came`, 'warn'); continue; }
+      if (late && !this.c.join) { this.say(`${symbol}: ${o.dir} signal missed, the app wasn't running when it came`, 'warn', { symbol, side: o.dir, price, skipped: 'late' }); continue; }
       await this.open(symbol, o.id, o.dir, price, next.exits, o.qty > 0 && report.equity?.at?.(-1) > 0 ? Math.min(1, (o.qty * last.close) / report.equity.at(-1)) : 1);
     }
     if (this.c.join && !entries.length && !closes.length) for (const l of next.lots) {
@@ -118,17 +123,18 @@ export class BotEngine {
 
   async open(symbol, id, side, price, exits, share = 1, joined = false) {
     const s = this.state, c = this.c, coins = new Set(s.positions.map((p) => p.symbol)), name = `${symbol}: ${side} signal`;
-    if (side === 'short' && !c.shorts) return;
-    if (this.newDay().stopped) { this.say(`${name} skipped, today's loss limit was reached`, 'warn'); return; }
-    if (!coins.has(symbol) && coins.size >= c.max) { this.say(`${name} skipped, ${c.max} positions are open already`, 'warn'); return; }
+    const skip = (why, code) => this.say(`${name} skipped, ${why}`, 'warn', { symbol, side, price, skipped: code });
+    if (side === 'short' && !c.shorts) { this.note(`${name} skipped, shorts are off`, 'warn', { symbol, side, price, skipped: 'shorts off' }); return; }
+    if (this.newDay().stopped) { skip('today\'s loss limit was reached', 'day limit'); return; }
+    if (!coins.has(symbol) && coins.size >= c.max) { skip(`${c.max} positions are open already`, 'max open'); return; }
     const notional = this.equity * (c.size / 100) * c.leverage * share, room = this.equity * c.leverage - s.positions.reduce((a, p) => a + p.qty * p.price, 0);
-    if (!(notional > 0) || room < notional * 0.5) { this.say(`${name} skipped, not enough balance left`, 'warn'); return; }
+    if (!(notional > 0) || room < notional * 0.5) { skip('not enough balance left', 'balance'); return; }
     let r;
-    try { r = await this.broker.open({ symbol, side, notional: Math.min(notional, room), price, leverage: c.leverage }); } catch (e) { this.say(`${name} not filled: ${e.message}`, 'bad'); return; }
+    try { r = await this.broker.open({ symbol, side, notional: Math.min(notional, room), price, leverage: c.leverage }); } catch (e) { this.say(`${name} not filled: ${e.message}`, 'bad', { symbol, side, price, skipped: 'error' }); return; }
     s.balance -= r.fee;
-    const t = this.now(), p = { key: `b${++s.seq}`, symbol, id, side, qty: r.qty, price: r.price, fee: r.fee, t, checked: t, best: r.price, last: price, exits };
+    const t = this.now(), p = { key: `b${++s.seq}`, symbol, id, side, qty: r.qty, price: r.price, fee: r.fee, t, checked: t, best: r.price, worst: r.price, last: price, signal: price, by: c.strategy, tf: c.tf, lev: c.leverage, exits };
     s.positions.push(p);
-    this.say(`${joined ? 'Joined' : 'Opened'} ${side} ${symbol} at ${Number(r.price.toPrecision(6))}`, 'open');
+    this.say(`${joined ? 'Joined' : 'Opened'} ${side} ${symbol} at ${Number(r.price.toPrecision(6))}`, 'open', { symbol, side, price: r.price, usdt: r.price * r.qty, equity: this.equity, joined });
     this.onEvent({ kind: 'open', p, joined });
   }
 
@@ -136,17 +142,20 @@ export class BotEngine {
     if (this.busy.has(p.key) || !this.state.positions.includes(p)) return;
     this.busy.add(p.key);
     try {
-      const r = await this.broker.close(p, price), s = this.state, gross = this.profit(p, r.price), pnl = gross - r.fee - p.fee;
+      const long = p.side === 'long', r = await this.broker.close(p, price), s = this.state, gross = this.profit(p, r.price), pnl = gross - r.fee - p.fee;
       s.balance += gross - r.fee;
       s.positions.splice(s.positions.indexOf(p), 1);
       s.left[p.symbol] = this.now();
-      const tr = { symbol: p.symbol, side: p.side, qty: p.qty, in: p.price, out: r.price, t0: p.t, t1: this.now(), pnl, pct: (pnl / (p.price * p.qty)) * 100, fees: p.fee + r.fee, why: reason };
+      const tr = { symbol: p.symbol, side: p.side, qty: p.qty, in: p.price, out: r.price, t0: p.t, t1: this.now(), pnl, pct: (pnl / (p.price * p.qty)) * 100, fees: p.fee + r.fee, why: reason, by: p.by, tf: p.tf, lev: p.lev, signal: p.signal,
+        up: this.move(p, long ? Math.max(p.best, price) : Math.min(p.best, price)), down: this.move(p, long ? Math.min(p.worst ?? p.price, price) : Math.max(p.worst ?? p.price, price)) }; // the furthest it was in profit and in loss, %
       s.trades.push(tr);
       if (s.trades.length > MAX_TRADES) s.trades.shift();
-      this.say(`Closed ${p.side} ${p.symbol} at ${Number(r.price.toPrecision(6))} (${reason})`, pnl >= 0 ? 'good' : 'bad');
+      this.say(`Closed ${p.side} ${p.symbol} at ${Number(r.price.toPrecision(6))} (${reason})`, pnl >= 0 ? 'good' : 'bad', { symbol: p.symbol, side: p.side, price: r.price, pnl, pct: tr.pct, why: reason, equity: this.equity });
       this.onEvent({ kind: 'close', tr });
     } catch (e) { this.say(`${p.symbol} could not be closed: ${e.message}`, 'bad'); } finally { this.busy.delete(p.key); }
   }
+
+  move(p, price) { return (p.side === 'long' ? price / p.price - 1 : 1 - price / p.price) * 100; }
 
   /** A live price: stops, targets and the day's limit. */
   async price(symbol, price) {
@@ -158,7 +167,7 @@ export class BotEngine {
       p.checked = Math.max(p.checked, this.now());
       if (long ? price <= stop : price >= stop) await this.close(p, price, why);
       else if (target != null && (long ? price >= target : price <= target)) await this.close(p, target, 'Take profit');
-      else p.best = long ? Math.max(p.best, price) : Math.min(p.best, price);
+      else { p.best = long ? Math.max(p.best, price) : Math.min(p.best, price); p.worst = long ? Math.min(p.worst ?? p.price, price) : Math.max(p.worst ?? p.price, price); }
     }
     await this.limit();
   }
@@ -180,6 +189,19 @@ export class BotEngine {
   }
 
   async closeAll(reason = 'Closed by hand') { for (const p of [...this.state.positions]) await this.close(p, this.prices.get(p.symbol) ?? p.last, reason); }
+
+  /** Called every few seconds while running: when the bot was awake, as [from, to]. A PC asleep leaves a gap. */
+  alive() {
+    const t = this.now(), runs = (this.state.runs ||= []), l = runs.at(-1);
+    if (l && t - l[1] < 180000) l[1] = t; else runs.push([t, t]);
+    if (runs.length > MAX_RUNS) runs.shift();
+  }
+
+  /** Share of the time since it first ran that it was awake, 0 to 1; null before 1 hour. */
+  uptime(to = this.now()) {
+    const runs = this.state.runs || [];
+    return runs.length && to - runs[0][0] > 3600000 ? Math.min(1, runs.reduce((s, r) => s + r[1] - r[0], 0) / (to - runs[0][0])) : null;
+  }
 
   /** For the balance line: a point at most every quarter of an hour. */
   mark() {

@@ -226,6 +226,16 @@ function stats(v, keys) {
   return o;
 }
 
+/** What the strategy wants after the last bar, for the bot (backtest.js, bot-engine.js). */
+function nextOf(v) {
+  const x = v && typeof v === 'object' ? v : {}, id = (y) => (y == null ? null : str(y)), side = (y) => (y === 'long' || y === 'short' ? y : null);
+  return {
+    orders: list(x.orders, 100).map((o) => (o?.type === 'close' ? { type: 'close', id: id(o.id), reason: str(o.reason) } : { type: 'entry', id: str(o?.id), dir: side(o?.dir), qty: optNum(o?.qty) })).filter((o) => o.type === 'close' || o.dir),
+    lots: list(x.lots, 100).map((l) => ({ id: str(l?.id), side: side(l?.side), time: numOr(l?.time, 0) })).filter((l) => l.side),
+    exits: list(x.exits, 50).map((e) => ({ from: id(e?.from), stopLoss: numOr(e?.stopLoss, 0), takeProfit: numOr(e?.takeProfit, 0), trailing: numOr(e?.trailing, 0), stopPrice: numOrNull(e?.stopPrice), limitPrice: numOrNull(e?.limitPrice) })),
+  };
+}
+
 /** Bars × this (plus a little) is the most trades a report may have; markers may be twice that. */
 const TRADES_PER_BAR = 10;
 
@@ -263,6 +273,7 @@ export function sanitizeReport(r, bars, budget = new Budget(MAX_RESULT_VALUES)) 
     equity: perBar(r.equity, n, 'the equity curve'),
     drawdown: perBar(r.drawdown, n, 'the drawdown curve'),
     buyHold: perBar(r.buyHold, n, 'the buy & hold curve'),
+    next: nextOf(r.next),
     summary: { ...stats(summary, SUMMARY), long: stats(summary.long, STATS), short: stats(summary.short, STATS) },
   };
 }

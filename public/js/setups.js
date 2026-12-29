@@ -150,6 +150,8 @@ export const EXCLUDED = Object.freeze({
   'wickline.tdRate': 'request rate of that key\'s plan',
   'wickline.updateCheck': 'a shared file must not switch update notices off',
   'wickline.updateDismissed': 'update notice closed on this computer',
+  'wickline.bot': 'the bot, its trades and pretend balance: two PCs must not run the same one (bot.js)',
+  'wickline.botView': 'whether the bot of this computer makes a sound',
   'wickline.sync': 'what was last synced on this computer, and how often (sync.js)',
   'wickline.synced': 'sessionStorage flag for the notice after a sync',
   'wickline.paint': 'colors cached for the first paint; rebuilt from appearance and theme',

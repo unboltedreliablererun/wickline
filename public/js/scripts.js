@@ -1,5 +1,6 @@
 // User indicator scripts: storage, starter templates, and the engine that runs them in a worker.
 
+import { MORE_STRATEGIES } from './strategies.js';
 import { uid } from './util.js';
 import { sanitizeResult } from './script-sanitize.js';
 import { usesUtcTime } from './script-time.js';
@@ -662,4 +663,5 @@ if (showMarkers) {
 }
 `,
   },
+  ...MORE_STRATEGIES,
 ].map((tpl) => ({ ...tpl, name: /^\s*strategy\(/m.test(tpl.code) ? t('scr.tpl.strategy', { name: tpl.label }) : tpl.label }));

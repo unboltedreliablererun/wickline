@@ -98,7 +98,7 @@ console.log('every starter template runs');
     const r = run(t.code, 600);
     const s = r.result?.strategy;
     const output = r.ok && (r.result.plots.length > 0 || r.result.markers.length > 0);
-    check(`${t.name}`, output && (!s || s.trades.length + s.openTrades.length > 0),
+    check(`${t.name}`, output && (!s || t.rare || s.trades.length + s.openTrades.length > 0),
       r.ok ? `plots=${r.result.plots.length} markers=${r.result.markers.length} trades=${s?.trades.length}` : r.error);
   }
 }

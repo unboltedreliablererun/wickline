@@ -75,7 +75,7 @@ export class DemoBroker {
       if (had) engine.say(`${x.symbol}: an order without an answer had arrived after all, it was closed again`, 'warn', { symbol: x.symbol, side: x.side });
     }
     const { wallet, available, positions } = await this.ask('account'), real = new Map(positions.map((p) => [p.symbol, p])), t = this.now();
-    this.account = { t, wallet, available, others: positions.filter((p) => !held(p.symbol).length).map((p) => p.symbol) };
+    this.account = { t, wallet, available, liq: Object.fromEntries(positions.map((p) => [p.symbol, p.liq])), others: positions.filter((p) => !held(p.symbol).length).map((p) => p.symbol) };
     let stops = null;
     const readStops = async () => (stops ||= await this.ask('stops'));
     for (const symbol of new Set(s.positions.map((p) => p.symbol))) {

@@ -3,10 +3,10 @@
 // its own settings, trades and journal, and both can run. bot-engine.js decides; this file brings candles and
 // prices, keeps the state and draws the panel under the chart. They run while the app is open, also minimised, in one window only.
 
-import { BotEngine, BOT_DEFAULTS, COST, FRAMES, SOURCES, btcFor, cleanConfig, levelsOf, newState, practiceBroker, problemOf, statsOf } from './bot-engine.js';
+import { BotEngine, BOT_DEFAULTS, COST, FRAMES, ORDERS, SOURCES, addedTo, btcFor, cleanConfig, levelsOf, newState, practiceBroker, problemOf, statsOf } from './bot-engine.js';
 import { DemoBroker, appHas, askApp } from './bot-demo.js';
 import { engine, scriptStore, TEMPLATES } from './scripts.js';
-import { TESTED } from './strategies.js';
+import { guideFor, plan } from './bot-guide.js';
 import { binanceGet, futuresExchangeInfo, QuoteStream } from './datafeed.js';
 import { EXCHANGES } from './crypto-screener.js';
 import { chime, popUp } from './alerts.js';
@@ -47,6 +47,9 @@ const CSS_TEXT = `
 .bt-line { width: 100%; height: 90px; display: block; } .bt-lhead { display: flex; align-items: center; gap: 8px; padding: 7px 10px; border-bottom: 1px solid var(--border); font-size: 13px; } .bt-lhead b { color: var(--text-strong); } .bt-lhead label { display: flex; align-items: center; gap: 6px; margin-left: auto; color: var(--muted); font-size: 12px; } .bt-log { flex: 1; min-height: 0; overflow-y: auto; padding: 2px 10px 8px; font-size: 12px; color: var(--text); } .bt-log div { padding: 4px 0; border-bottom: 1px solid var(--border); overflow-wrap: anywhere; } .bt-log time { margin-right: 8px; color: var(--muted); } .bt-log .scan, .bt-log .still { color: var(--muted); } .bt-log .open, .bt-log .good, .bt-log .bad, .bt-log .warn { color: var(--text-strong); } .bt-log .good { box-shadow: -10px 0 0 -7px var(--up); } .bt-log .bad { box-shadow: -10px 0 0 -7px var(--down); } .bt-log .open { box-shadow: -10px 0 0 -7px #4FA3F7; } .bt-log button { display: inline; height: auto; min-width: 0; padding: 0; color: inherit; font-size: inherit; font-weight: 600; text-decoration: underline; text-decoration-color: var(--border); text-underline-offset: 2px; } .bt-log button:hover { text-decoration-color: currentColor; }
 .bt-tabs { display: flex; gap: 4px; padding: 3px; border-radius: 9px; background: var(--panel-2); width: max-content; max-width: 100%; } .bt-tabs button { padding: 6px 14px; border-radius: 7px; color: var(--muted); font-weight: 600; font-size: 13px; } .bt-tabs button[aria-selected="true"] { background: var(--panel); color: var(--text-strong); } .bt-tabs i { display: inline-block; width: 7px; height: 7px; margin-left: 7px; border-radius: 50%; background: var(--up); }
 .bt-real { padding: 2px 9px; border-radius: 99px; background: #B73535; color: #fff; font-weight: 700; font-size: 11.5px; }
+.bt-fld { position: relative; } .bt-fld label > span { padding-right: 22px; } .bt-q { display: inline-grid; place-items: center; width: 17px; height: 17px; min-width: 0; padding: 0; border: 1px solid var(--border); border-radius: 50%; color: var(--muted); font: 600 11px/1 var(--font); } .bt-fld > .bt-q { position: absolute; top: -1px; right: 0; } .bt-q:hover, .bt-q[aria-expanded="true"] { color: var(--text-strong); border-color: var(--muted); } .bt-q::after { content: ""; position: absolute; inset: -6px; } .bt-chk { display: flex; align-items: center; gap: 8px; } .bt-chk .bt-q { position: relative; }
+.bt-tip { position: fixed; z-index: 90; width: min(400px, calc(100vw - 24px)); max-height: min(440px, calc(100vh - 24px)); overflow-y: auto; padding: 12px 14px; border: 1px solid var(--border); border-radius: 10px; background: var(--panel); color: var(--text); box-shadow: 0 10px 30px rgba(0, 0, 0, .35); font-size: 12.5px; line-height: 1.5; font-variant-numeric: tabular-nums; } .bt-tip > b { color: var(--text-strong); font-size: 13.5px; } .bt-tip p { margin: 6px 0; } .bt-tip p b, .bt-plan b { color: var(--text-strong); } .bt-tip table { width: 100%; margin: 8px 0; border-collapse: collapse; } .bt-tip th, .bt-tip td { padding: 4px 5px; text-align: right; } .bt-tip th { color: var(--muted); font-weight: 500; vertical-align: bottom; } .bt-tip td { border-top: 1px solid var(--border); white-space: nowrap; } .bt-tip th:first-child, .bt-tip td:first-child { text-align: left; } .bt-tip .mine td { background: var(--panel-2); color: var(--text-strong); font-weight: 600; } .bt-tip small { color: var(--muted); font-weight: 500; } .bt-tip .fine { color: var(--muted); font-size: 11.5px; }
+.bt-plan { padding: 10px 14px; border: 1px solid var(--border); border-radius: 10px; color: var(--text); font-size: 12.5px; line-height: 1.5; } .bt-plan h4 { margin: 0 0 4px; } .bt-plan ul { margin: 0; padding-left: 18px; } .bt-plan p { margin: 6px 0 0; } .bt-funds { display: flex; flex-wrap: wrap; align-items: end; gap: 10px; } .bt-funds label { display: grid; gap: 4px; color: var(--muted); font-size: 12px; } .bt-funds .field { width: 150px; }
 .bt-link { color: var(--text); text-decoration: underline; }
 #bot-btn { position: relative; } #bot-btn.on::after { content: ""; position: absolute; top: 5px; right: 5px; width: 8px; height: 8px; border-radius: 50%; background: var(--up); }
 `;
@@ -99,11 +102,12 @@ class Bot {
   }
 
   /** What keeps these settings from running. */
-  problem() {
-    const c = this.state.config, most = this.page.keys.live?.limit, all = Math.min(c.leverage, (c.size * c.leverage * c.max) / 100) * this.engine.equity;
+  problem(eq = this.engine.equity) {
+    const c = this.state.config, most = this.page.keys.live?.limit, all = Math.min(c.leverage, (c.size * c.leverage * c.max) / 100) * eq;
+    if (c.floor > 0 && eq <= c.floor && !(this.state.halted && this.state.positions.length)) return `The balance of ${formatNumber(eq, 2)} is not above your total loss limit of ${formatNumber(c.floor, 2)}: lower the limit, or add funds`;
     if (problemOf(c) || !this.live || !most) return problemOf(c);
     if (c.leverage > 3) return 'Real money is limited to 3x';
-    if ((this.engine.equity * c.size * c.leverage) / 100 > most / 4) return `One trade may be a quarter of your limit at most: ${Math.floor(most / 4)} USDT`;
+    if ((eq * c.size * c.leverage) / 100 > most / 4) return `One trade may be a quarter of your limit at most: ${Math.floor(most / 4)} USDT`;
     return all > most * 1.02 ? `These settings can hold ${Math.ceil(all)} USDT, more than your limit of ${most}. Lower them, or change the limit` : null;
   }
 
@@ -190,6 +194,7 @@ class Bot {
       if (this.atBinance) await this.broker.ready(this.engine);
       this.on = true;
       this.state.started ??= Date.now();
+      if (this.state.halted && this.engine.equity > this.state.config.floor && !(again && this.state.positions.length)) this.state.halted = null; // started again on purpose
       if (!again) this.engine.say(`Started: ${this.chosen().label}, ${this.state.config.tf.toUpperCase()}, ${this.coinsText()}`, 'info', { event: 'start', config: { ...this.state.config } });
       this.save(true);
       this.loop();
@@ -220,8 +225,14 @@ class Bot {
       this.engine.alive();
       this.engine.newDay();
       await this.compare();
-      try { await this.universe(); } catch (e) { this.trouble = `Coin list: ${e.message}`; } // the coins of before go on
-      const todo = this.engine.waiting();
+      await this.engine.limit();
+      if (this.state.halted) { // what could not be closed at once is tried again; then it stops
+        if (this.state.positions.length) await this.engine.closeAll('Total loss limit');
+        if (!this.state.positions.length) { this.stop(); return; }
+      }
+      this.bitcoin();
+      if (!this.state.halted) try { await this.universe(); } catch (e) { this.trouble = `Coin list: ${e.message}`; } // the coins of before go on
+      const todo = this.state.halted ? [] : this.engine.waiting();
       if (todo.length && !this.round) { this.round = { n: 0, signals: 0, t: Date.now(), of: todo.length }; this.tell(`Candle closed: reading ${todo.length} coins`, 'still'); }
       for (const symbol of todo) {
         if (!this.on) break;
@@ -237,6 +248,7 @@ class Bot {
         this.soon();
         await new Promise((r) => { later(r, GAP_MS); });
       }
+      if (this.on) await this.engine.openQueue();
       if (this.on && this.stream) this.stream.setSymbols([...new Set(this.state.positions.map((p) => `BINANCEF:${p.symbol}`))]);
       if (this.round && !this.engine.waiting().length) {
         this.tell(`All read: ${this.round.n} coins in ${span(Date.now() - this.round.t)}, ${this.round.signals} with a signal. Next at ${clock(this.next)}`, 'still');
@@ -255,11 +267,44 @@ class Bot {
 
   onEvent(e) {
     if (e.kind === 'log') { this.tell(e.text, e.tone, e.symbol); return; }
-    const text = e.kind === 'open' ? [`Bot ${e.joined ? 'joined' : 'opened'} ${e.p.side} ${e.p.symbol}`, `${this.mode.word}, at ${px(e.p.price)}`] : e.kind === 'close' ? [`Bot closed ${e.tr.symbol}: ${signed(e.tr.pct)}%`, `${this.mode.word}, ${signed(e.tr.pnl)} USDT · ${e.tr.why}`] : ['Bot stopped for today', 'The daily loss limit was reached'];
+    const text = e.kind === 'open' ? [`Bot ${e.joined ? 'joined' : 'opened'} ${e.p.side} ${e.p.symbol}`, `${this.mode.word}, at ${px(e.p.price)}`] : e.kind === 'close' ? [`Bot closed ${e.tr.symbol}: ${signed(e.tr.pct)}%`, `${this.mode.word}, ${signed(e.tr.pnl)} USDT · ${e.tr.why}`] : e.kind === 'halt' ? ['Bot stopped', `${this.mode.word}: the total loss limit was reached`] : ['Bot stopped for today', 'The daily loss limit was reached'];
     if (this.page.opts.sound) chime();
     if (this.page.opts.popup) popUp(text[0], text[1], () => { const s = e.p?.symbol || e.tr?.symbol; if (s) this.page.onPick(`BINANCEF:${s}`); }, 'bot');
     this.save(true);
     this.soon();
+  }
+
+  /** Bitcoin's price now and when money came in, for the comparison with holding it; asked every few minutes at most. */
+  async bitcoin() {
+    const s = this.state, t = Date.now();
+    const missing = !s.btc0 || (s.deposits || []).some((d) => !d.btc);
+    if (this.asking || t - (this.askedAt || 0) < 15000 || (!missing && t - (s.btcNow?.t || 0) < 300000)) return;
+    this.asking = true;
+    this.askedAt = t;
+    try {
+      const at = async (from) => { const [k] = await binanceGet('BINANCEF', `/fapi/v1/klines?symbol=BTCUSDT&interval=1m&limit=1${from ? `&startTime=${Math.floor(from / 60000) * 60000}` : ''}`); return +k?.[4] || null; };
+      if (!s.btc0) s.btc0 = await at(s.started);
+      for (const d of s.deposits || []) d.btc ||= await at(d.t);
+      const price = await at();
+      if (price) s.btcNow = { t, price };
+    } catch { /* asked again a little later */ } finally { this.asking = false; }
+  }
+
+  /** What the same money would be worth in Bitcoin, bought when it came in: { value, pct } or null. */
+  held() {
+    const s = this.state, now = s.btcNow?.price;
+    if (!now || !s.btc0) return null;
+    const value = [{ v: s.config.balance, btc: s.btc0 }, ...(s.deposits || [])].reduce((a, d) => a + (d.btc ? (d.v * now) / d.btc : d.v), 0);
+    return { value, pct: (value / this.engine.paidIn - 1) * 100 };
+  }
+
+  /** What keeps this amount from being added, or null. At Binance the money must be in the account already. */
+  async cantAdd(v) {
+    if (!(v >= 1 && v <= 1e6)) return 'Fill in an amount from 1 USDT';
+    if (this.live) { const p = this.problem(this.engine.equity + v); if (p) return p; }
+    if (!this.atBinance) return null;
+    const { available } = await askApp(this.mode.id, 'account'), used = this.state.positions.reduce((a, p) => a + (p.qty * p.price) / (p.lev || 1), 0), need = this.state.balance + v - used;
+    return available < need * 0.98 ? `Your ${this.broker.where} has ${formatNumber(available, 2)} USDT free, and the bot would need ${formatNumber(need, 2)}. Move the money to it at Binance first` : null;
   }
 
   /** The demo account and the bot's own books, side by side; it looks at most every few seconds. */
@@ -292,13 +337,13 @@ class Bot {
       } catch { missing.push(symbol); }
     }
     return { app: 'wickline-bot-review', version: 1, made: new Date().toISOString(), timezone: Intl.DateTimeFormat().resolvedOptions().timeZone, mode: this.mode.id, funding: s.funding ?? null, cost: COST, config: c, strategy: this.chosen()?.code ?? null,
-      started: s.started, uptime: this.engine.uptime(), runs: s.runs, balance: s.balance, equity: eq, stats: statsOf(s, eq), positions: s.positions, trades: s.trades, points: s.points, journal: this.engine.journal, universe: s.universe ?? null, candles, missing, leftOut: all.slice(REVIEW_COINS) };
+      started: s.started, uptime: this.engine.uptime(), runs: s.runs, balance: s.balance, equity: eq, stats: statsOf(s, eq), positions: s.positions, trades: s.trades, points: s.points, journal: this.engine.journal, universe: s.universe ?? null, deposits: s.deposits ?? [], halted: s.halted ?? null, bitcoin: { start: s.btc0 ?? null, now: s.btcNow ?? null, held: this.held() }, candles, missing, leftOut: all.slice(REVIEW_COINS) };
   }
 
   setConfig(change) {
     const s = this.state, before = s.config, c = cleanConfig({ ...before, ...change });
-    if (c.balance !== before.balance) { if (s.trades.length || s.positions.length) { this.page.toast('Press "Start over" first to change the starting balance'); c.balance = before.balance; } else s.balance = c.balance; }
-    if (c.tf !== before.tf || c.strategy !== before.strategy) s.seen = {};
+    if (c.balance !== before.balance) { if (s.trades.length || s.positions.length) { this.page.toast('Press "Start over" first to change the starting balance'); c.balance = before.balance; } else s.balance = c.balance + addedTo(s); }
+    if (c.tf !== before.tf || c.strategy !== before.strategy) { s.seen = {}; s.queue = []; }
     if (c.tf !== before.tf || c.source !== before.source || c.top !== before.top) s.universe = null;
     const changed = Object.keys(c).filter((k) => String(c[k]) !== String(before[k]));
     if (changed.length && s.started) this.engine.note(`Settings changed: ${changed.join(', ')}`, 'info', { event: 'settings', from: Object.fromEntries(changed.map((k) => [k, before[k]])), to: Object.fromEntries(changed.map((k) => [k, c[k]])) });
@@ -351,7 +396,8 @@ export class BotPage {
     el.addEventListener('keydown', (e) => { if (e.key === 'Enter' && e.target.matches('.bt-pos')) this.onClick(e); });
     el.addEventListener('click', (e) => this.onClick(e));
     el.addEventListener('change', (e) => this.onChange(e));
-    el.addEventListener('submit', (e) => { e.preventDefault(); this.connectKey(e.target); });
+    el.addEventListener('submit', (e) => { e.preventDefault(); if (e.target.dataset.bt === 'funds') this.addFunds(e.target); else this.connectKey(e.target); });
+    this.helpEvents(el);
     for (const b of this.bots) if (b.again && (!b.atBinance || appHas(b.mode.id))) b.start(true);
     if (this.opts.open && this.bots.some((b) => b.again)) { this.bot = this.bot.again ? this.bot : this.bots.find((b) => b.again); this.open(); } // running before: its place is there again
     setInterval(() => { this.lines(); if (!this.el.hidden && this.bot.on) this.soon(); }, 1000); // the clocks go on between prices
@@ -389,6 +435,7 @@ export class BotPage {
     const tab = keyless ? 'live' : this.tab, s = b.state;
     patch(part('views'), keyless ? '' : `<div class="bt-views" role="tablist">${[['live', `Live${s.positions.length ? ` (${s.positions.length})` : ''}`], ['trades', `Closed trades${s.trades.length ? ` (${s.trades.length})` : ''}`], ['settings', 'Settings']].map(([k, v]) => `<button type="button" role="tab" data-view="${k}" aria-selected="${k === tab}">${v}</button>`).join('')}</div>`);
     patch(part('acts'), keyless ? '' : `${s.positions.length && (b.on || b.atBinance) ? '<button type="button" class="btn-ghost" data-do="close-all">Close all</button>' : ''}<button type="button" class="${b.on ? 'btn-ghost' : 'btn-primary'}" data-do="${b.on ? 'stop' : 'start'}"${b.starting ? ' disabled' : ''}>${b.on ? 'Stop' : b.starting ? 'Starting…' : 'Start'}</button>`);
+    if (this.tip && !live) this.unhelp();
     this.el.querySelector('[data-part="live"]').hidden = tab !== 'live';
     this.el.querySelector('[data-part="page"]').hidden = tab === 'live';
     if (tab === 'live') { const p = part('live'); if (keyless) { if (!live) { p.last = null; p.innerHTML = this.keyHtml(); } } else patch(p, this.liveHtml()); this.paintLog(); } else if (tab === 'trades') patch(part('page'), this.tradesHtml());
@@ -414,8 +461,8 @@ export class BotPage {
   errorHtml() { const b = this.bot; return b.error ? `<p class="bt-note bad" role="alert">${esc(b.error)}</p>` : b.trouble && b.on ? `<p class="bt-note">Trying again soon: ${esc(b.trouble)}</p>` : ''; }
 
   liveHtml() {
-    const b = this.bot, s = b.state, c = s.config, eq = b.engine.equity, st = statsOf(s, eq), all = eq - c.balance, t = Date.now(), left = b.on ? b.engine.waiting().length : 0, up = b.engine.uptime(), total = b.engine.coins.length;
-    const status = b.starting ? 'Starting…' : b.on ? (s.day?.stopped ? 'Stopped for today: daily loss limit reached' : !total ? 'Reading the coin list…' : left ? `Reading charts: ${total - left} of ${total}` : `Watching ${total} coins`) : s.positions.length ? 'Not running: open positions aren\'t watched' : 'Not running';
+    const b = this.bot, s = b.state, c = s.config, eq = b.engine.equity, st = statsOf(s, eq), paid = b.engine.paidIn, all = eq - paid, held = b.held(), t = Date.now(), left = b.on ? b.engine.waiting().length : 0, up = b.engine.uptime(), total = b.engine.coins.length;
+    const status = b.starting ? 'Starting…' : b.on ? (s.halted ? 'Total loss limit reached: closing everything' : s.day?.stopped ? 'Stopped for today: daily loss limit reached' : !total ? 'Reading the coin list…' : left ? `Reading charts: ${total - left} of ${total}` : `Watching ${total} coins`) : s.positions.length ? 'Not running: open positions aren\'t watched' : s.halted ? 'Stopped: the total loss limit was reached' : 'Not running';
     const quiet = b.on && t - (b.beat || t) > 90000, seen = b.atBinance ? b.broker.at : b.priceAt, stale = seen && t - seen > 60000;
     const bits = b.on ? [`<span${quiet ? ' class="bad"' : ''}>${quiet ? 'No sign of life for' : 'Last active'} <b>${span(t - (b.beat || t))}</b>${quiet ? '' : ' ago'}</span>`,
       left ? '' : `<span>Next candle ${clock(b.next)}, in <b>${span(b.next - t)}</b></span>`,
@@ -423,7 +470,7 @@ export class BotPage {
     const tile = (l, v, k = '') => `<div><span>${l}</span><b class="${k}">${v}</b></div>`, chosen = b.chosen();
     return `<div class="bt-pulse"><span class="bt-tag${b.on ? ' on' : ''}">${b.on ? 'Running' : 'Off'}</span>${b.live ? '<span class="bt-real">Real money</span>' : ''}<b>${esc(status)}</b>${bits.join('')}<span>${esc((chosen?.label || '').replace(/^Strategy: /, ''))} · ${c.tf.toUpperCase()}</span></div>
       ${left ? `<div class="bt-prog" role="progressbar" aria-label="Charts read" aria-valuenow="${total - left}" aria-valuemax="${total}"><i style="width:${((total - left) / total) * 100}%"></i></div>` : ''}${this.errorHtml()}${b.atBinance ? this.accountHtml() : ''}
-      <div class="bt-tiles">${tile('Balance (USDT)', formatNumber(eq, 2))}${tile('Profit / loss', `${signed(all)} (${signed((all / c.balance) * 100)}%)`, cls(all))}${tile('Open now', `${s.positions.length} of ${c.max}`)}${tile('Trades closed', st.trades)}${tile('Winners', st.winRate == null ? '—' : `${fixed(st.winRate, 0)}%`)}${b.atBinance && s.funding ? tile('Funding', signed(s.funding), cls(s.funding)) : ''}${up == null ? '' : tile('Time running', `${fixed(up * 100, 0)}%`)}</div>
+      <div class="bt-tiles">${tile('Balance (USDT)', formatNumber(eq, 2))}${tile('Profit / loss', `${signed(all)} (${signed((all / paid) * 100)}%)`, cls(all))}${held && s.trades.length + s.positions.length ? tile('Same money in Bitcoin', `${signed(held.value - paid)} (${signed(held.pct)}%)`, cls(held.pct)) : ''}${tile('Open now', `${s.positions.length} of ${c.max}`)}${tile('Trades closed', st.trades)}${tile('Winners', st.winRate == null ? '—' : `${fixed(st.winRate, 0)}%`)}${b.atBinance && s.funding ? tile('Funding', signed(s.funding), cls(s.funding)) : ''}${up == null ? '' : tile('Time running', `${fixed(up * 100, 0)}%`)}${s.started ? '<button type="button" class="bt-link" data-do="funds">Add funds</button>' : ''}</div>
       ${s.positions.length ? `<div class="bt-cards">${[...s.positions].sort((x, y) => y.t - x.t).map((p) => this.card(p)).join('')}</div>` : `<p class="bt-note">${b.on ? 'No open positions. A position appears here as soon as the bot opens one.' : 'Press Start and the bot looks for trades by itself. Its strategy and coins are under Settings.'}</p>`}`;
   }
 
@@ -492,31 +539,84 @@ export class BotPage {
   }
 
   lineHtml(eq) {
-    const pts = [...this.bot.state.points.map((p) => p[1]), eq];
+    const st = this.bot.state, pts = [...st.points.map(([t, v]) => v - addedTo(st, t)), eq - addedTo(st)]; // added money is no profit
     if (pts.length < 8) return '';
     const start = this.bot.state.config.balance, lo = Math.min(...pts, start), hi = Math.max(...pts, start), y = (v) => 86 - ((v - lo) / (hi - lo || 1)) * 80, x = (i) => (i / (pts.length - 1)) * 1000;
     return `<svg class="bt-line" viewBox="0 0 1000 90" preserveAspectRatio="none" role="img" aria-label="Balance from ${formatNumber(start, 2)} to ${formatNumber(eq, 2)}"><path d="M0 ${y(start)}H1000" stroke="var(--muted)" stroke-dasharray="4 5" vector-effect="non-scaling-stroke" opacity=".6"/><path d="M${pts.map((v, i) => `${x(i).toFixed(1)} ${y(v).toFixed(1)}`).join('L')}" fill="none" stroke="#4FA3F7" stroke-width="2" vector-effect="non-scaling-stroke"/></svg>`;
   }
 
   formHtml() {
-    const c = this.bot.state.config, off = this.bot.on ? ' disabled' : '', list = this.bot.strategies(), num = (k, label, step = 1, more = '') => `<label>${label}<input class="field" type="number" data-c="${k}" value="${c[k]}" step="${step}" min="0"${off}>${more}</label>`;
-    const t = TESTED[c.strategy], each = this.bot.engine.equity * (c.size / 100) * c.leverage;
-    const tested = t ? `<p class="bt-note wide"><b>Tested before</b> on Binance Futures coins, Jan 2023 to May 2025, with fees and funding, no leverage: ${['1h', '4h', '1d'].map((f, i) => `${f.toUpperCase()} ${signed(t[i][0], 0)}% a year, largest drop ${t[i][1]}%`).join(' · ')}. ${c.tf === '15m' ? '<b>15M candles lost money with Supertrend + ADX: too many false signals.</b> ' : ''}Past results don't promise anything.</p>` : c.strategy.startsWith('script:') ? '<p class="bt-note wide">Your own script: try it in the Strategy tester first.</p>' : '';
-    return `<h4>Settings${this.bot.on ? ' <span class="bt-note">(stop the bot to change them)</span>' : ''}</h4><div class="bt-form">
-      <label>Strategy<select class="field" data-c="strategy"${off}>${list.map((x) => `<option value="${esc(x.id)}"${x.id === c.strategy ? ' selected' : ''}>${esc(x.label.replace(/^Strategy: /, ''))}</option>`).join('')}</select></label>
-      <label>Timeframe<select class="field" data-c="tf"${off}>${Object.keys(FRAMES).map((f) => `<option value="${f}"${f === c.tf ? ' selected' : ''}>${f.toUpperCase()}</option>`).join('')}</select></label>
-      ${num('balance', 'Starting balance (USDT)', 100)}${num('size', 'Margin per trade (% of balance)', 1)}${num('leverage', 'Leverage', 1)}${num('max', 'Coins open at once, at most', 1)}${num('safety', 'Safety stop (% price move)', 1)}${num('dayLoss', 'Stop for the day at a loss of %', 1)}
-      ${tested}<p class="bt-note wide">Each trade is about ${formatNumber(each, 2)} USDT; with ${c.max} coins open that is ${fixed(Math.min(c.leverage, (c.size * c.leverage * c.max) / 100), 1)}× your balance.</p>
-      <label>Coins<select class="field" data-c="source"${off}>${Object.entries(SOURCES).map(([k, v]) => `<option value="${k}"${k === c.source ? ' selected' : ''}>${v}</option>`).join('')}</select></label>
-      ${c.source === 'volume' || c.source === 'gainers' ? num('top', 'How many coins', 10) : ''}
-      <label>Bitcoin filter<select class="field" data-c="btc"${off}>${[['off', 'Off'], ['strong', 'Skip trades strongly against it'], ['any', 'Only trade with it']].map(([k, v]) => `<option value="${k}"${k === c.btc ? ' selected' : ''}>${v}</option>`).join('')}</select></label>
-      <p class="bt-note wide">${c.source === 'list' ? '' : 'The coin list is read again at every candle. When there are more signals than free places, the first coins on the list go first. '}The Bitcoin filter looks at Bitcoin's distance from its 200-candle average: "strongly" is 8% or more on the wrong side.${btcFor(c.strategy) !== 'off' ? ' It helped this strategy in tests on 2020 to 2025, 4H.' : ''}</p>
+    const c = this.bot.state.config, off = this.bot.on ? ' disabled' : '', list = this.bot.strategies(), eq = this.bot.engine.equity;
+    const q = (k, name) => `<button type="button" class="bt-q" data-help="${k}" aria-label="About: ${name}" aria-expanded="false">?</button>`, fld = (k, label, control, more = '') => `<div class="bt-fld"><label><span>${label}</span>${control}</label>${q(k, label)}${more}</div>`;
+    const num = (k, label, step = 1, more = '') => fld(k, label, `<input class="field" type="number" data-c="${k}" value="${c[k]}" step="${step}" min="0"${off}>`, more), pick = (k, label, options) => fld(k === 'source' ? 'source' : k, label, `<select class="field" data-c="${k}"${off}>${options.map(([v, text]) => `<option value="${esc(v)}"${v === c[k] ? ' selected' : ''}>${esc(text)}</option>`).join('')}</select>`);
+    const check = (k, label) => `<div class="bt-chk"><label class="check"><input type="checkbox" data-c="${k}"${c[k] ? ' checked' : ''}${off}>${label}</label>${q(k, label)}</div>`;
+    const each = eq * (c.size / 100) * c.leverage;
+    return `<h4>Settings${this.bot.on ? ' <span class="bt-note">(stop the bot to change them)</span>' : ''}</h4><div class="bt-plan" style="margin-bottom:14px"><h4>How it will run</h4>${plan(c, eq)}</div><div class="bt-form">
+      ${pick('strategy', 'Strategy', list.map((x) => [x.id, x.label.replace(/^Strategy: /, '')]))}${pick('tf', 'Timeframe', Object.keys(FRAMES).map((f) => [f, f.toUpperCase()]))}
+      ${num('balance', 'Starting balance (USDT)', 100)}${num('size', 'Margin per trade (% of balance)', 1)}${num('leverage', 'Leverage', 1)}${num('max', 'Coins open at once, at most', 1)}${num('safety', 'Safety stop (% price move)', 1)}${num('dayLoss', 'Stop for the day at a loss of %', 1)}${num('floor', 'Total loss limit (USDT, 0: off)', 10)}
+      <p class="bt-note wide">Each trade is about ${formatNumber(each, 2)} USDT; with ${c.max} coins open that is ${fixed(Math.min(c.leverage, (c.size * c.leverage * c.max) / 100), 1)}× your balance.</p>
+      ${pick('source', 'Coins', Object.entries(SOURCES))}${c.source === 'volume' || c.source === 'gainers' ? num('top', 'How many coins', 10) : ''}${pick('btc', 'Bitcoin filter', [['off', 'Off'], ['strong', 'Skip trades strongly against it'], ['any', 'Only trade with it']])}${pick('order', 'Which trades go first', Object.entries(ORDERS))}
       ${c.source !== 'list' ? '' : `<label class="wide">My coins (Binance Futures)<textarea class="field" data-c="coins" spellcheck="false"${off}>${c.coins.map((s) => s.replace(/USDT$/, '')).join(', ')}</textarea></label>
       <div class="wide" style="display:flex;flex-wrap:wrap;gap:8px"><button type="button" class="btn-ghost" data-do="coins-main"${off}>15 large coins</button><button type="button" class="btn-ghost" data-do="coins-list"${off}>From my watchlist</button></div>`}
       <div class="wide"><button type="button" class="btn-ghost" data-do="tested"${off}>Use the tested settings</button></div>
-      <label class="check"><input type="checkbox" data-c="shorts"${c.shorts ? ' checked' : ''}${off}>Also go short, if the strategy does</label><label class="check"><input type="checkbox" data-c="join"${c.join ? ' checked' : ''}${off}>Join trades already running when I start</label>
+      ${check('shorts', 'Also go short, if the strategy does')}${check('join', 'Join trades already running when I start')}
       <label class="check"><input type="checkbox" data-o="sound"${this.opts.sound ? ' checked' : ''}>Sound on a trade</label><label class="check"><input type="checkbox" data-o="popup"${this.opts.popup ? ' checked' : ''}>Notification on a trade</label>
-      ${/Windows/.test(navigator.userAgent) ? '<p class="bt-note wide">Let the PC sleep and wake for each candle: <button type="button" class="bt-link" data-do="wake">see how</button></p>' : ''}</div>`;
+      ${/Windows/.test(navigator.userAgent) ? '<p class="bt-note wide">Let the PC sleep and wake for each candle: <button type="button" class="bt-link" data-do="wake">see how</button></p>' : ''}</div>${this.fundsHtml()}`;
+  }
+
+  /** More money for the bot, also while it runs. */
+  fundsHtml() {
+    const b = this.bot, s = b.state, put = addedTo(s), f = this.funds || {};
+    if (!s.started) return '';
+    return `<h4 style="margin-top:18px">Add funds</h4><form class="bt-funds" data-bt="funds"><label>Amount (USDT)<input class="field" name="amount" type="number" min="1" step="any" required></label><button type="submit" class="btn-ghost"${f.busy ? ' disabled' : ''}>${f.busy ? 'Checking…' : 'Add'}</button></form>
+      <p class="bt-note${f.bad ? ' bad' : ''}" role="status" style="margin-top:8px">${f.text ? esc(f.text) : `${b.atBinance ? `First move the money to your ${b.broker.where} at Binance. This only tells the bot that it may use it.` : 'Pretend money.'} It doesn't count as profit. ${put ? `Put in so far: ${formatNumber(s.config.balance, 2)} at the start and ${formatNumber(put, 2)} added.` : ''}`}</p>`;
+  }
+
+  async addFunds(form) {
+    const bot = this.bot, v = Math.round(Number(form.elements.amount.value) * 100) / 100;
+    if (this.funds?.busy) return;
+    this.funds = { busy: true };
+    this.paint();
+    try {
+      const no = await bot.cantAdd(v);
+      if (no) { this.funds = { bad: true, text: no }; return; }
+      if (!await askConfirm(`Add ${formatNumber(v, 2)} USDT to the ${bot.mode.label.toLowerCase()} bot? This can't be taken back. New trades get larger.`, { ok: 'Add', danger: false })) { this.funds = null; return; }
+      bot.engine.addFunds(v);
+      bot.askedAt = 0; // Bitcoin's price of now is wanted
+      bot.bitcoin();
+      bot.error = bot.on ? null : bot.problem();
+      bot.save(true);
+      this.funds = { text: `${formatNumber(v, 2)} USDT added.` };
+    } catch (e) { this.funds = { bad: true, text: e.message }; } finally { this.paint(); }
+  }
+
+  /** The text behind a question mark; pinned: it was clicked and stays. */
+  help(btn, pinned = false) {
+    this.unhelp();
+    const tip = document.createElement('div'), r = btn.getBoundingClientRect(), { config } = this.bot.state;
+    tip.className = 'bt-tip';
+    tip.id = 'bt-tip';
+    tip.setAttribute('role', 'tooltip');
+    tip.innerHTML = guideFor(btn.dataset.help, config, this.bot.engine.equity);
+    document.body.append(tip);
+    const h = tip.offsetHeight, w = tip.offsetWidth, up = r.top - 8 - h >= 12;
+    tip.style.left = `${Math.max(12, Math.min(innerWidth - w - 12, r.right - w))}px`;
+    tip.style.top = `${up ? r.top - 8 - h : Math.max(12, Math.min(innerHeight - h - 12, r.bottom + 8))}px`;
+    btn.setAttribute('aria-expanded', 'true');
+    btn.setAttribute('aria-describedby', 'bt-tip');
+    this.tip = { tip, btn, pinned };
+  }
+
+  unhelp() { const t = this.tip; if (!t) return; clearTimeout(this.tipOff); t.tip.remove(); t.btn.setAttribute('aria-expanded', 'false'); t.btn.removeAttribute('aria-describedby'); this.tip = null; }
+
+  helpEvents(el) {
+    const at = (e) => e.target.closest?.('[data-help]');
+    el.addEventListener('pointerover', (e) => { const b = at(e); if (b && e.pointerType === 'mouse' && !this.tip?.pinned && this.tip?.btn !== b) this.help(b); });
+    el.addEventListener('pointerout', (e) => { if (at(e) && !this.tip?.pinned) this.tipOff = setTimeout(() => { if (!this.tip?.pinned && !this.tip?.tip.matches(':hover')) this.unhelp(); }, 150); });
+    el.addEventListener('scroll', () => this.unhelp(), true);
+    document.addEventListener('pointerdown', (e) => { if (this.tip && !this.tip.tip.contains(e.target) && !at(e)) this.unhelp(); }, true);
+    document.addEventListener('pointermove', (e) => { if (this.tip && !this.tip.pinned && !this.tip.tip.contains(e.target) && !this.tip.btn.contains(e.target)) { clearTimeout(this.tipOff); this.tipOff = setTimeout(() => { if (this.tip && !this.tip.pinned && !this.tip.tip.matches(':hover')) this.unhelp(); }, 150); } });
+    document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && this.tip) { e.stopPropagation(); this.unhelp(); } }, true);
   }
 
   tradesHtml() {
@@ -554,6 +654,8 @@ export class BotPage {
 
   async onClick(e) {
     if (e.target.closest('.close')) { this.close(); return; }
+    const ask = e.target.closest('[data-help]');
+    if (ask) { if (this.tip?.btn === ask && this.tip.pinned) this.unhelp(); else this.help(ask, true); return; }
     const sym = e.target.closest('[data-sym]')?.dataset.sym, what = e.target.closest('[data-do]')?.dataset.do;
     const shut = e.target.closest('[data-close]')?.dataset.close, tab = e.target.closest('[data-view]')?.dataset.view;
     if (shut) { this.shut(shut); return; }
@@ -561,6 +663,7 @@ export class BotPage {
     if (sym) { this.onPick(`BINANCEF:${sym}`); this.lines(); setTimeout(() => this.paint(true), 60); return; }
     const mode = e.target.closest('[data-bot]')?.dataset.bot;
     if (mode) { this.bot = this.bots.find((b) => b.mode.id === mode); this.opts.mode = mode; store.set('botView', this.opts); this.paint(); return; }
+    if (what === 'funds') { this.funds = null; this.tab = 'settings'; this.paint(); const f = this.el.querySelector('[name=amount]'); f?.scrollIntoView({ block: 'center' }); f?.focus(); return; }
     if (what === 'wake') { showWakeHelp(); return; }
     if (what === 'key-off') { if (await askConfirm(this.bot.live && this.bot.state.positions.length ? 'Remove the key? The open positions stay at Binance with their stop orders, and the bot can\'t close them any more.' : `Remove the ${this.bot.live ? 'real-money' : 'demo'} key from this PC?`, { ok: 'Remove' })) { const { id } = this.bot.mode; this.keys[id] = await askApp(id, 'disconnect'); this.paint(); } return; }
     if (what === 'trial') {

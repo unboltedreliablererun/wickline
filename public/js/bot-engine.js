@@ -7,7 +7,7 @@
 
 export const BOT_DEFAULTS = Object.freeze({
   strategy: 'Supertrend + ADX', tf: '4h', source: 'volume', top: 100, btc: 'strong', coins: ['BTC', 'ETH', 'BNB', 'SOL', 'XRP', 'DOGE', 'ADA', 'AVAX', 'LINK', 'LTC', 'BCH', 'DOT', 'TRX', 'ETC', 'XLM'].map((c) => `${c}USDT`),
-  balance: 1000, size: 5, leverage: 1, max: 20, safety: 25, dayLoss: 10, shorts: true, join: false,
+  balance: 1000, size: 5, leverage: 1, max: 20, safety: 25, dayLoss: 10, floor: 0, order: 'list', shorts: true, join: false,
 });
 export const FRAMES = Object.freeze({ '15m': 900, '1h': 3600, '4h': 14400, '1d': 86400 });
 export const COST = Object.freeze({ commission: 0.05, slippage: 0.05 }); // % per fill: Binance futures' ordinary taker fee, and a little lost on the price
@@ -16,6 +16,10 @@ const MAX_TRADES = 1000, MAX_LOG = 200, MAX_POINTS = 4000, MAX_JOURNAL = 5000, M
 export const SOURCES = Object.freeze({ volume: 'Most traded (Screener)', gainers: 'Top gainers, 24h (Screener)', all: 'All coins (Screener)', list: 'My own list' });
 /** Leaves out trades against Bitcoin's trend: the most its price may be on the wrong side of its 200-candle average, %. */
 export const BTC_FILTER = Object.freeze({ off: Infinity, strong: 8, any: 0 });
+/** Which signals go first when there are more than free places. */
+export const ORDERS = Object.freeze({ list: 'As the coins are listed', month: 'By last month\'s move' });
+/** 0: the coin moved 20 to 35% in 30 days, the trade's way. 2: more than 20% against the trade. 1: anything else. */
+export const placeOf = (side, month) => { const m = Number.isFinite(month) ? (side === 'long' ? month : -month) : 0; return m >= 20 && m <= 35 ? 0 : m < -20 ? 2 : 1; };
 /** The filter that helped each strategy in the tests (4H, 274 coins, 2020-22 and 2023-25 both). */
 export const btcFor = (strategy) => ({ 'Supertrend + ADX': 'strong', 'EMA 9/21 Both Ways': 'strong', 'Supertrend + Time Stop': 'any' })[strategy] || 'off';
 const pct = (v, lo, hi, def) => (Number.isFinite(Number(v)) && v !== '' && v !== null ? Math.min(hi, Math.max(lo, Number(v))) : def);
@@ -27,7 +31,7 @@ export function cleanConfig(c = {}) {
   return {
     strategy, source: Object.hasOwn(SOURCES, c.source) ? c.source : c.coins ? 'list' : d.source, top: Math.round(pct(c.top, 5, 300, d.top)), btc: Object.hasOwn(BTC_FILTER, c.btc) ? c.btc : btcFor(strategy), tf: Object.hasOwn(FRAMES, c.tf) ? c.tf : d.tf, coins,
     balance: pct(c.balance, 10, 1e7, d.balance), size: pct(c.size, 0.5, 100, d.size), leverage: Math.round(pct(c.leverage, 1, 20, d.leverage)), max: Math.round(pct(c.max, 1, 40, d.max)),
-    safety: pct(c.safety, 0.5, 90, d.safety), dayLoss: pct(c.dayLoss, 1, 100, d.dayLoss), shorts: c.shorts !== false, join: c.join === true,
+    safety: pct(c.safety, 0.5, 90, d.safety), dayLoss: pct(c.dayLoss, 1, 100, d.dayLoss), floor: pct(c.floor, 0, 1e7, d.floor), order: Object.hasOwn(ORDERS, c.order) ? c.order : d.order, shorts: c.shorts !== false, join: c.join === true,
   };
 }
 
@@ -146,13 +150,40 @@ export class BotEngine {
     for (const o of entries) {
       if (mine().some((p) => p.id === o.id) || next.lots.some((l) => l.id === o.id && l.side === o.dir)) continue; // in already
       if (late && !this.c.join) { this.say(`${symbol}: ${o.dir} signal missed, the app wasn't running when it came`, 'warn', { symbol, side: o.dir, price, skipped: 'late', facts }); continue; }
-      await this.open(symbol, o.id, o.dir, price, next.exits, o.qty > 0 && report.equity?.at?.(-1) > 0 ? Math.min(1, (o.qty * last.close) / report.equity.at(-1)) : 1, facts);
+      await this.enter({ symbol, id: o.id, side: o.dir, price, exits: next.exits, share: o.qty > 0 && report.equity?.at?.(-1) > 0 ? Math.min(1, (o.qty * last.close) / report.equity.at(-1)) : 1, facts, due });
     }
     if (this.c.join && !entries.length && !closes.length) for (const l of next.lots) {
       if (mine().some((p) => p.id === l.id) || l.time * 1000 <= (this.state.left[symbol] ?? 0)) continue;
-      await this.open(symbol, l.id, l.side, price, next.exits, 1, facts, true);
+      await this.enter({ symbol, id: l.id, side: l.side, price, exits: next.exits, share: 1, facts, due, joined: true });
     }
     return { signals: entries.map((o) => o.dir), side: next.lots.at(-1)?.side ?? null, since: next.lots.at(-1)?.time ?? null };
+  }
+
+  /** Opens at once, or, with the order "month", waits until every coin is read. The queue is kept with the state: closing the app doesn't lose it. */
+  async enter(x) {
+    if (this.c.order !== 'month') { await this.open(x.symbol, x.id, x.side, x.price, x.exits, x.share, x.facts, x.joined); return; }
+    (this.state.queue ||= []).push({ ...x, at: this.now() });
+  }
+
+  /** The waiting signals, best place first. A coin that can't be read holds them up for a few minutes at most. */
+  async openQueue() {
+    const s = this.state, q = s.queue, late = this.frame * LATE;
+    if (!q?.length || (this.waiting().length && this.now() - q[0].at < Math.min(600, late / 2) * 1000)) return;
+    const at = new Map(this.coins.map((c, i) => [c, i])), place = (x) => placeOf(x.side, x.facts?.ch30d), order = [...q].sort((a, b) => place(a) - place(b) || (at.get(a.symbol) ?? 1e9) - (at.get(b.symbol) ?? 1e9));
+    for (const x of order) {
+      const mine = s.positions.filter((p) => p.symbol === x.symbol);
+      if (mine.some((p) => p.id === x.id)) { s.queue = s.queue.filter((y) => y !== x); continue; }
+      if (!x.joined && !this.c.join && this.now() / 1000 - (x.due + this.frame) > late * 1.5) { s.queue = s.queue.filter((y) => y !== x); this.say(`${x.symbol}: ${x.side} signal missed, the app wasn't running when it came`, 'warn', { symbol: x.symbol, side: x.side, price: x.price, skipped: 'late', facts: x.facts }); continue; }
+      // Minutes may have passed since the coin was read: the price of now, if there is a place for it.
+      if (mine.length || new Set(s.positions.map((p) => p.symbol)).size < this.c.max) {
+        const live = await this.candles(x.symbol).then((l) => l.at(-1)?.close, () => null);
+        if (!(live > 0)) continue; // stays in the queue: tried again in a few seconds
+        this.prices.set(x.symbol, live);
+        x.price = live;
+      }
+      s.queue = s.queue.filter((y) => y !== x);
+      await this.open(x.symbol, x.id, x.side, x.price, x.exits, x.share, x.facts, x.joined);
+    }
   }
 
   async open(symbol, id, side, price, exits, share = 1, facts = null, joined = false) {
@@ -160,6 +191,7 @@ export class BotEngine {
     const skip = (why, code) => this.say(`${name} skipped, ${why}`, 'warn', { symbol, side, price, skipped: code, facts });
     if (side === 'short' && !c.shorts) { this.note(`${name} skipped, shorts are off`, 'warn', { symbol, side, price, skipped: 'shorts off', facts }); return; }
     if (facts && c.btc !== 'off' && (side === 'long' ? facts.btc : -facts.btc) < -BTC_FILTER[c.btc]) { skip(`against Bitcoin's trend (${facts.btc > 0 ? '+' : ''}${facts.btc.toFixed(1)}%)`, 'bitcoin'); return; }
+    if (s.halted) { skip('the total loss limit was reached', 'total limit'); return; }
     if (this.newDay().stopped) { skip('today\'s loss limit was reached', 'day limit'); return; }
     if (!coins.has(symbol) && coins.size >= c.max) { skip(`${c.max} positions are open already`, 'max open'); return; }
     const notional = this.equity * (c.size / 100) * c.leverage * share, room = this.equity * c.leverage - s.positions.reduce((a, p) => a + p.qty * p.price, 0);
@@ -232,6 +264,16 @@ export class BotEngine {
   }
 
   async limit() {
+    const s = this.state, { floor } = this.c;
+    if (s.halted) return;
+    if (floor > 0 && this.equity <= floor) {
+      s.halted = { t: this.now(), equity: this.equity, floor };
+      s.queue = [];
+      this.say(`The balance is down to ${this.equity.toFixed(2)} USDT, your total loss limit: everything is closed and the bot stops`, 'bad', { event: 'halt' });
+      this.onEvent({ kind: 'halt' });
+      await this.closeAll('Total loss limit');
+      return;
+    }
     const day = this.newDay();
     if (day.stopped || this.equity > day.equity * (1 - this.c.dayLoss / 100)) return;
     day.stopped = true;
@@ -241,6 +283,19 @@ export class BotEngine {
   }
 
   async closeAll(reason = 'Closed by hand') { for (const p of [...this.state.positions]) await this.close(p, this.prices.get(p.symbol) ?? p.last, reason); }
+
+  /** What was put in: the starting balance and what was added since. */
+  get paidIn() { return this.c.balance + addedTo(this.state); }
+
+  /** More money for the bot. btc: Bitcoin's price now, for the comparison with holding it. */
+  addFunds(v, btc = null) {
+    const s = this.state, t = this.now();
+    s.balance += v;
+    if (s.day) s.day.equity += v; // no profit of today
+    (s.deposits ||= []).push({ t, v, btc });
+    s.points.push([t, Math.round(this.equity * 100) / 100]);
+    this.say(`Added ${v} USDT`, 'info', { event: 'funds', usdt: v, equity: this.equity });
+  }
 
   /** Called every few seconds while running: when the bot was awake, as [from, to]. A PC asleep leaves a gap. */
   alive() {
@@ -264,11 +319,14 @@ export class BotEngine {
   }
 }
 
+/** The money added after the start, up to a time. */
+export const addedTo = (s, t = Infinity) => (s.deposits || []).reduce((a, d) => a + (d.t <= t ? d.v : 0), 0);
+
 /** The figures of what the bot did: { trades, wins, winRate, net, factor, best, worst, drawdown (%) }. */
 export function statsOf(s, equity) {
   const l = s.trades, wins = l.filter((x) => x.pnl > 0), sum = (a) => a.reduce((x, y) => x + y.pnl, 0), lost = -sum(l.filter((x) => x.pnl <= 0));
-  let top = s.config.balance, dd = 0;
-  for (const v of [...s.points.map((x) => x[1]), equity]) { top = Math.max(top, v); dd = Math.max(dd, 1 - v / top); }
+  let top = s.config.balance, dd = 0, had = 0;
+  for (const [t, v] of [...s.points, [Infinity, equity]]) { const put = addedTo(s, t); top = Math.max(top + put - had, v); had = put; dd = Math.max(dd, 1 - v / top); }
   return { trades: l.length, winRate: l.length ? (wins.length / l.length) * 100 : null, net: sum(l), factor: lost > 0 ? sum(wins) / lost : null,
     best: l.length ? Math.max(...l.map((x) => x.pct)) : null, worst: l.length ? Math.min(...l.map((x) => x.pct)) : null, drawdown: dd * 100 };
 }

@@ -12,6 +12,7 @@ import { setupProxy } from './proxy.mjs';
 import { setupUpdater } from './updater.mjs';
 import { setupBinance } from './binance.mjs';
 import { setupIbkr } from '../lib/ibkr.mjs';
+import { setupDemo } from '../lib/binance-demo.mjs';
 import { setupToast } from './toast.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -261,6 +262,8 @@ app.whenReady().then(async () => {
   try { setupBinance({ ipcMain, isAppUrl, safeStorage, dir: app.getPath('userData') }); } catch (e) { console.error('Binance account:', e?.message); }
   // And their Interactive Brokers reports, for the Wallet page: lib/ibkr.mjs.
   try { setupIbkr({ ipcMain, isAppUrl, safeStorage, dir: app.getPath('userData') }); } catch (e) { console.error('IBKR account:', e?.message); }
+  // The bot's orders on Binance's Demo Trading, pretend money only: lib/binance-demo.mjs.
+  try { setupDemo({ ipcMain, isAppUrl, safeStorage, dir: app.getPath('userData') }); } catch (e) { console.error('Binance demo:', e?.message); }
   // Alert notifications: desktop/toast.mjs.
   setupToast({ ipcMain, isAppUrl, getWindow: () => mainWindow, icon: ICON });
   mainWindow = createMainWindow();

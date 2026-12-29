@@ -28,6 +28,8 @@ contextBridge.exposeInMainWorld('wicklineDesktop', {
     disconnect: () => ipcRenderer.invoke('ibkr:disconnect'),
     report: (again) => ipcRenderer.invoke('ibkr:report', again === true),
   },
+  // The bot on Binance's Demo Trading (lib/binance-demo.mjs has the list of what can be asked).
+  demo: { ask: (name, arg) => ipcRenderer.invoke(`demo:${String(name)}`, arg) },
   // An alert's pop-up (desktop/toast.mjs): answers { clicked } once it is gone.
   notify: (title, body) => ipcRenderer.invoke('notify', { title: String(title), body: String(body) }),
   onUpdateStatus: (fn) => { ipcRenderer.on('update:status', (_e, s) => fn(s)); },

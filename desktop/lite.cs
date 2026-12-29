@@ -550,6 +550,7 @@ static class Page
     disconnect: () => ask('ibkr:disconnect'),
     report: (again) => ask('ibkr:report', again === true),
   }),
+  demo: Object.freeze({ ask: (name, arg) => ask('demo:' + String(name), arg) }),
   keys: Object.freeze({
     export: (password) => ask('keys:export', { password: String(password) }),
     import: (file) => ask('keys:import', { text: String(file.text), password: String(file.password) }),

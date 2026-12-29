@@ -12,6 +12,7 @@
 import { createCipheriv, createDecipheriv, randomBytes } from 'node:crypto';
 import path from 'node:path';
 import { startServer } from '../server.mjs';
+import { setupDemo } from '../lib/binance-demo.mjs';
 import { setupIbkr } from '../lib/ibkr.mjs';
 import { setupKeyFile } from '../lib/key-file.mjs';
 import { setupSync } from '../lib/sync.mjs';
@@ -42,6 +43,7 @@ function openAccount(lock) {
     },
   };
   const accounts = { binance: setupBinance(app), ibkr: setupIbkr(app), sync: setupSync(app) };
+  setupDemo(app); // the bot's orders on Binance's Demo Trading: pretend money only (lib/binance-demo.mjs)
   setupKeyFile(app, accounts); // the user's keys in a file locked with a password, for another PC
 }
 

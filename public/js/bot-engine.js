@@ -39,9 +39,10 @@ export function problemOf(c) {
   return null;
 }
 
-export const newState = (config) => ({ config, balance: config.balance, started: null, positions: [], trades: [], log: [], points: [], runs: [], seen: {}, left: {}, day: null, seq: 0 });
+export const newState = (config) => ({ config, balance: config.balance, started: null, positions: [], trades: [], log: [], points: [], runs: [], seen: {}, left: {}, day: null, seq: 0, tag: `wl${Date.now().toString(36)}` });
 
-/** Fills at the live price, a little worse, with the fee: pretend money. */
+/** A broker opens and closes; the demo's is bot-demo.js. `remote`: the stops wait at Binance, so the engine doesn't act on them itself.
+    Fills at the live price, a little worse, with the fee: pretend money. */
 export const practiceBroker = {
   open: async ({ side, notional, price }) => { const px = price * (1 + (side === 'long' ? 1 : -1) * COST.slippage / 100); return { price: px, qty: notional / px, fee: notional * COST.commission / 100 }; },
   close: async (p, price) => { const px = price * (1 - (p.side === 'long' ? 1 : -1) * COST.slippage / 100); return { price: px, fee: px * p.qty * COST.commission / 100 }; },
@@ -127,8 +128,7 @@ export class BotEngine {
       for (const b of bars) {
         if (b.time * 1000 < p.checked) continue;
         const long = p.side === 'long', { stop, target, why } = levelsOf(p, this.c.safety);
-        if (long ? b.low <= stop : b.high >= stop) { await this.close(p, long ? Math.min(stop, b.open) : Math.max(stop, b.open), why); break; }
-        if (target != null && (long ? b.high >= target : b.low <= target)) { await this.close(p, target, 'Take profit'); break; }
+        if (this.broker.remote) { /* Binance's own stop was there: bot-demo.js finds out */ } else if (long ? b.low <= stop : b.high >= stop) { await this.close(p, long ? Math.min(stop, b.open) : Math.max(stop, b.open), why); break; } else if (target != null && (long ? b.high >= target : b.low <= target)) { await this.close(p, target, 'Take profit'); break; }
         p.best = long ? Math.max(p.best, b.high) : Math.min(p.best, b.low);
         p.worst = long ? Math.min(p.worst ?? p.price, b.low) : Math.max(p.worst ?? p.price, b.high);
       }
@@ -163,10 +163,11 @@ export class BotEngine {
     if (!coins.has(symbol) && coins.size >= c.max) { skip(`${c.max} positions are open already`, 'max open'); return; }
     const notional = this.equity * (c.size / 100) * c.leverage * share, room = this.equity * c.leverage - s.positions.reduce((a, p) => a + p.qty * p.price, 0);
     if (!(notional > 0) || room < notional * 0.5) { skip('not enough balance left', 'balance'); return; }
+    const key = `${s.tag || 'b'}n${++s.seq}`;
     let r;
-    try { r = await this.broker.open({ symbol, side, notional: Math.min(notional, room), price, leverage: c.leverage }); } catch (e) { this.say(`${name} not filled: ${e.message}`, 'bad', { symbol, side, price, skipped: 'error', facts }); return; }
+    try { r = await this.broker.open({ key, symbol, side, notional: Math.min(notional, room), price, leverage: c.leverage, safety: c.safety, have: s.positions.filter((p) => p.symbol === symbol).reduce((a, p) => a + (p.side === 'long' ? p.qty : -p.qty), 0) }); } catch (e) { this.say(`${name} not filled: ${e.message}`, 'bad', { symbol, side, price, skipped: 'error', facts }); return; }
     s.balance -= r.fee;
-    const t = this.now(), p = { key: `b${++s.seq}`, symbol, id, side, qty: r.qty, price: r.price, fee: r.fee, t, checked: t, best: r.price, worst: r.price, last: price, signal: price, by: c.strategy, tf: c.tf, lev: c.leverage, facts, exits };
+    const t = this.now(), p = { key, symbol, id, side, qty: r.qty, price: r.price, fee: r.fee, t, checked: t, best: r.price, worst: r.price, last: price, signal: price, by: c.strategy, tf: c.tf, lev: c.leverage, facts, exits, ...(r.stop ? { stop: r.stop, ok: t } : {}) };
     s.positions.push(p);
     this.say(`${joined ? 'Joined' : 'Opened'} ${side} ${symbol} at ${Number(r.price.toPrecision(6))}`, 'open', { symbol, side, price: r.price, usdt: r.price * r.qty, equity: this.equity, joined, facts });
     this.onEvent({ kind: 'open', p, joined });
@@ -176,17 +177,32 @@ export class BotEngine {
     if (this.busy.has(p.key) || !this.state.positions.includes(p)) return;
     this.busy.add(p.key);
     try {
-      const long = p.side === 'long', r = await this.broker.close(p, price), s = this.state, gross = this.profit(p, r.price), pnl = gross - r.fee - p.fee;
-      s.balance += gross - r.fee;
-      s.positions.splice(s.positions.indexOf(p), 1);
-      s.left[p.symbol] = this.now();
-      const tr = { symbol: p.symbol, side: p.side, qty: p.qty, in: p.price, out: r.price, t0: p.t, t1: this.now(), pnl, pct: (pnl / (p.price * p.qty)) * 100, fees: p.fee + r.fee, why: reason, by: p.by, tf: p.tf, lev: p.lev, signal: p.signal, facts: p.facts ?? null,
-        up: this.move(p, long ? Math.max(p.best, price) : Math.min(p.best, price)), down: this.move(p, long ? Math.min(p.worst ?? p.price, price) : Math.max(p.worst ?? p.price, price)) }; // the furthest it was in profit and in loss, %
-      s.trades.push(tr);
-      if (s.trades.length > MAX_TRADES) s.trades.shift();
-      this.say(`Closed ${p.side} ${p.symbol} at ${Number(r.price.toPrecision(6))} (${reason})`, pnl >= 0 ? 'good' : 'bad', { symbol: p.symbol, side: p.side, price: r.price, pnl, pct: tr.pct, why: reason, equity: this.equity });
-      this.onEvent({ kind: 'close', tr });
-    } catch (e) { this.say(`${p.symbol} could not be closed: ${e.message}`, 'bad'); } finally { this.busy.delete(p.key); }
+      this.settle(p, await this.broker.close(p, price), price, reason);
+    } catch (e) {
+      if (e.code === 'gone') return; // closed at Binance: its price is looked up there
+      if (!p.leaving) this.say(`${p.symbol} could not be closed, trying again: ${e.message}`, 'bad', { symbol: p.symbol, side: p.side });
+      p.leaving = reason; // the signal comes only once: price() keeps trying
+    } finally { this.busy.delete(p.key); }
+  }
+
+  /** Books a closed position: r = { price, fee, qty? }; a smaller qty books that part and keeps the rest. */
+  settle(p, r, price, reason) {
+    if (r.qty > 0 && r.qty < p.qty * 0.999) {
+      const share = r.qty / p.qty, part = { ...p, qty: r.qty, fee: p.fee * share, fund: (p.fund || 0) * share };
+      p.qty -= r.qty; p.fee -= part.fee; if (p.fund) p.fund -= part.fund;
+      this.state.positions.push(part);
+      p = part;
+    }
+    const long = p.side === 'long', s = this.state, gross = this.profit(p, r.price), pnl = gross - r.fee - p.fee + (p.fund || 0); // funding is in the balance already
+    s.balance += gross - r.fee;
+    s.positions.splice(s.positions.indexOf(p), 1);
+    s.left[p.symbol] = this.now();
+    const tr = { symbol: p.symbol, side: p.side, qty: p.qty, in: p.price, out: r.price, t0: p.t, t1: this.now(), pnl, pct: (pnl / (p.price * p.qty)) * 100, fees: p.fee + r.fee, why: reason, by: p.by, tf: p.tf, lev: p.lev, signal: p.signal, ...(p.fund ? { fund: p.fund } : {}), facts: p.facts ?? null,
+      up: this.move(p, long ? Math.max(p.best, price) : Math.min(p.best, price)), down: this.move(p, long ? Math.min(p.worst ?? p.price, price) : Math.max(p.worst ?? p.price, price)) }; // the furthest it was in profit and in loss, %
+    s.trades.push(tr);
+    if (s.trades.length > MAX_TRADES) s.trades.shift();
+    this.say(`Closed ${p.side} ${p.symbol} at ${Number(r.price.toPrecision(6))} (${reason})`, pnl >= 0 ? 'good' : 'bad', { symbol: p.symbol, side: p.side, price: r.price, pnl, pct: tr.pct, why: reason, equity: this.equity });
+    this.onEvent({ kind: 'close', tr });
   }
 
   move(p, price) { return (p.side === 'long' ? price / p.price - 1 : 1 - price / p.price) * 100; }
@@ -199,7 +215,8 @@ export class BotEngine {
       const long = p.side === 'long', { stop, target, why } = levelsOf(p, this.c.safety); // before this price moves a trailing stop
       p.last = price;
       p.checked = Math.max(p.checked, this.now());
-      if (long ? price <= stop : price >= stop) await this.close(p, price, why);
+      if (p.leaving) await this.close(p, price, p.leaving);
+      else if (!this.broker.remote && (long ? price <= stop : price >= stop)) await this.close(p, price, why);
       else if (target != null && (long ? price >= target : price <= target)) await this.close(p, target, 'Take profit');
       else { p.best = long ? Math.max(p.best, price) : Math.min(p.best, price); p.worst = long ? Math.min(p.worst ?? p.price, price) : Math.max(p.worst ?? p.price, price); }
     }

@@ -1,15 +1,16 @@
-// The bot on Binance's Demo Trading (pretend money, Binance's own orders): the broker for bot-engine.js, and
-// the regular comparison of what the bot thinks it holds with what the account really holds. The orders and
-// the key are in lib/binance-demo.mjs, inside the desktop apps; this page only ever gets the figures.
+// The bot with orders at Binance, on its Demo Trading ('demo') or with real money ('live'): the broker for
+// bot-engine.js, and the regular comparison of what the bot thinks it holds with what the account really holds.
+// The orders and the keys are in lib/binance-demo.mjs and lib/binance-live.mjs, inside the desktop apps; this page
+// only ever gets the figures.
 
 import { levelsOf } from './bot-engine.js';
 
 const SYNC_MS = 8000, STOPS_MS = 60000, FUND_MS = 600000, MOVED = 0.001; // MOVED: a stop follows after 0.1%
-const api = () => globalThis.window?.wicklineLite?.demo || globalThis.window?.wicklineDesktop?.demo;
-export const demoReady = () => !!api();
+const api = (which) => globalThis.window?.wicklineLite?.[which] || globalThis.window?.wicklineDesktop?.[which];
+export const appHas = (which) => !!api(which);
 /** A question to the app: the answer, or an error with its code. */
-export async function askDemo(name, arg) {
-  const a = api();
+export async function askApp(which, name, arg) {
+  const a = api(which);
   if (!a) throw Object.assign(new Error('Only in the desktop apps'), { code: 'none' });
   const r = await a.ask(name, arg);
   if (r?.error) throw Object.assign(new Error(r.error), { code: r.code });
@@ -17,8 +18,8 @@ export async function askDemo(name, arg) {
 }
 
 export class DemoBroker {
-  constructor({ ask = askDemo, now = Date.now } = {}) {
-    Object.assign(this, { ask, now });
+  constructor({ which = 'demo', ask = (name, arg) => askApp(which, name, arg), now = Date.now } = {}) {
+    Object.assign(this, { ask, now, where: which === 'live' ? 'futures account' : 'demo account' });
     this.remote = true;
     this.turn = Promise.resolve();
     this.odd = new Map(); // coin → times in a row that the account held something else
@@ -51,7 +52,7 @@ export class DemoBroker {
   /** Before a start: the account answers, holds enough, and nets long and short. */
   async ready(engine) {
     const { available } = await this.ask('prepare'), need = engine.state.positions.length ? 0 : engine.equity;
-    if (available < need) throw new Error(`The demo account has ${available.toFixed(0)} USDT free, less than the starting balance of ${need.toFixed(0)}. Lower the starting balance, or add demo money at Binance`);
+    if (available < need) throw new Error(`Your ${this.where} has ${available.toFixed(0)} USDT free, less than the starting balance of ${need.toFixed(0)}. Lower the starting balance, or add money at Binance`);
     this.symbols = new Set(await this.ask('symbols'));
     this.at = 0; this.stopsAt = 0; this.fundAt = 0;
   }
@@ -85,7 +86,7 @@ export class DemoBroker {
       this.odd.set(symbol, times);
       if (times < 2) continue; // an order in the middle shows for a moment: only what stays counts
       if (have * want > 0 && Math.abs(have) > Math.abs(want)) { // more than the bot's: somebody added to it
-        if (times === 2) engine.say(`${symbol}: the demo account holds more than the bot bought. The rest is left alone`, 'warn', { symbol });
+        if (times === 2) engine.say(`${symbol}: the ${this.where} holds more than the bot bought. The rest is left alone`, 'warn', { symbol });
         for (const p of lots) p.ok = t;
         continue;
       }

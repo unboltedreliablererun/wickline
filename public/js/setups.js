@@ -154,6 +154,8 @@ export const EXCLUDED = Object.freeze({
   'wickline.botJournal': 'everything the bot of this computer did (bot.js)',
   'wickline.botDemo': 'the same for the bot on Binance\'s demo account',
   'wickline.botDemoJournal': 'everything that bot did (bot.js)',
+  'wickline.botLive': 'the same for the bot with real money',
+  'wickline.botLiveJournal': 'everything that bot did (bot.js)',
   'wickline.botView': 'whether the bot of this computer makes a sound',
   'wickline.sync': 'what was last synced on this computer, and how often (sync.js)',
   'wickline.synced': 'sessionStorage flag for the notice after a sync',

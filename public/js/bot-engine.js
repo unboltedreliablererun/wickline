@@ -17,7 +17,7 @@ export const SOURCES = Object.freeze({ volume: 'Most traded (Screener)', gainers
 /** Leaves out trades against Bitcoin's trend: the most its price may be on the wrong side of its 200-candle average, %. */
 export const BTC_FILTER = Object.freeze({ off: Infinity, strong: 8, any: 0 });
 /** The filter that helped each strategy in the tests (4H, 274 coins, 2020-22 and 2023-25 both). */
-export const btcFor = (strategy) => ({ 'Supertrend + ADX': 'strong', 'Supertrend + Time Stop': 'any' })[strategy] || 'off';
+export const btcFor = (strategy) => ({ 'Supertrend + ADX': 'strong', 'EMA 9/21 Both Ways': 'strong', 'Supertrend + Time Stop': 'any' })[strategy] || 'off';
 const pct = (v, lo, hi, def) => (Number.isFinite(Number(v)) && v !== '' && v !== null ? Math.min(hi, Math.max(lo, Number(v))) : def);
 
 /** Settings made safe. */

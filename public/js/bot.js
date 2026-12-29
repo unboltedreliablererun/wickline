@@ -2,10 +2,11 @@
 // bot-engine.js decides; this file brings candles and prices, keeps the state and draws the page. It runs while
 // the app is open, also minimised, in one window only.
 
-import { BotEngine, BOT_DEFAULTS, COST, FRAMES, cleanConfig, levelsOf, newState, practiceBroker, problemOf, statsOf } from './bot-engine.js';
+import { BotEngine, BOT_DEFAULTS, COST, FRAMES, SOURCES, btcFor, cleanConfig, levelsOf, newState, practiceBroker, problemOf, statsOf } from './bot-engine.js';
 import { engine, scriptStore, TEMPLATES } from './scripts.js';
 import { TESTED } from './strategies.js';
 import { binanceGet, futuresExchangeInfo, QuoteStream } from './datafeed.js';
+import { EXCHANGES } from './crypto-screener.js';
 import { chime, popUp } from './alerts.js';
 import { later } from './background-timer.js';
 import { askConfirm } from './confirm-dialog.js';
@@ -13,7 +14,7 @@ import { downloadFile } from './csv.js';
 import { $, esc, store, fixed, formatNumber, smartDecimals } from './util.js';
 import { locale } from './i18n.js';
 
-const STEP_MS = 4000, GAP_MS = 250, BARS = 1000, WARM_UP = 450; // WARM_UP: candles before the test's start that go into the review file
+const STEP_MS = 4000, GAP_MS = 250, BARS = 1000, WARM_UP = 450, REVIEW_COINS = 150; // WARM_UP: candles before the test's start that go into the review file
 const ICON = '<svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><g fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="4.5" y="8" width="15" height="11" rx="2.5"/><path d="M12 8V4.5M2.5 12.5v3M21.5 12.5v3M9 16h6"/></g><circle cx="9.2" cy="12.4" r="1.3" fill="currentColor"/><circle cx="14.8" cy="12.4" r="1.3" fill="currentColor"/><circle cx="12" cy="3.8" r="1.3" fill="currentColor"/></svg>';
 const nameOf = (code) => /^\s*strategy\(\s*(['"])(.*?)\1/m.exec(code)?.[2] || '';
 const cls = (v) => (v > 0 ? 'up' : v < 0 ? 'down' : '');
@@ -97,6 +98,17 @@ export class BotPage {
     return list.map((k) => ({ time: Math.floor(k[0] / 1000), open: +k[1], high: +k[2], low: +k[3], close: +k[4], volume: +k[5] }));
   }
 
+  /** The Screener's coins, sorted and cut to the number asked for; once per candle. */
+  async universe() {
+    const { source, top } = this.state.config, due = this.engine.due, u = this.state.universe;
+    if (source === 'list' || (u && u.due === due && u.key === `${source}${top}`)) return;
+    const rows = (await EXCHANGES.BINANCEF.list()).filter((r) => r.quote === 'USDT' && r.v > 0).sort((a, b) => (source === 'gainers' ? b.c - a.c : b.v - a.v));
+    if (!rows.length) throw new Error('the Screener has no coins yet');
+    this.state.universe = { due, key: `${source}${top}`, coins: (source === 'all' ? rows : rows.slice(0, top)).map((r) => r.id) };
+  }
+
+  coinsText() { const c = this.state.config; return c.source === 'list' ? `${c.coins.length} coins` : c.source === 'all' ? 'all coins' : `the ${c.top} ${c.source === 'gainers' ? 'top gainers' : 'most traded coins'}`; }
+
   // --- running --------------------------------------------------------------------------------------
   async start(again = false) {
     if (this.on || this.starting) return;
@@ -112,14 +124,14 @@ export class BotPage {
         if (!got) throw new Error('The bot already runs in another window of the app');
       }
       const info = await futuresExchangeInfo().catch(() => null), trading = info && new Set(info.symbols.filter((x) => x.status === 'TRADING').map((x) => x.symbol));
-      if (trading) {
+      if (trading && this.state.config.source === 'list') {
         const gone = this.state.config.coins.filter((s) => !trading.has(s));
         if (gone.length === this.state.config.coins.length) throw new Error('None of these coins is on Binance Futures');
         if (gone.length) { this.state.config.coins = this.state.config.coins.filter((s) => trading.has(s)); this.engine.say(`Left out, not on Binance Futures: ${gone.join(', ')}`, 'warn'); }
       }
       this.on = true;
       this.state.started ??= Date.now();
-      if (!again) this.engine.say(`Started: ${this.chosen().label}, ${this.state.config.tf.toUpperCase()}, ${this.state.config.coins.length} coins`, 'info', { event: 'start', config: { ...this.state.config } });
+      if (!again) this.engine.say(`Started: ${this.chosen().label}, ${this.state.config.tf.toUpperCase()}, ${this.coinsText()}`, 'info', { event: 'start', config: { ...this.state.config } });
       this.save(true);
       this.loop();
     } catch (e) { this.error = e.message; this.free?.(); this.free = null; } finally { this.starting = false; this.paint(); }
@@ -143,6 +155,7 @@ export class BotPage {
     try {
       this.engine.alive();
       this.engine.newDay();
+      try { await this.universe(); } catch (e) { this.trouble = `Coin list: ${e.message}`; } // the coins of before go on
       for (const symbol of this.engine.waiting()) {
         if (!this.on) break;
         if ((this.retry?.get(symbol) ?? 0) > Date.now()) continue;
@@ -183,16 +196,17 @@ export class BotPage {
   /** Everything needed to judge the test later, in one file: settings, trades, all signals, balance, and the candles of the time, so that other settings can be tried on the same weeks. */
   async review() {
     const s = this.state, c = s.config, f = this.engine.frame, eq = this.engine.equity, first = Math.min(s.started || Date.now(), s.trades[0]?.t0 ?? Infinity) / 1000, from = Math.floor(first / f) * f - WARM_UP * f;
-    const coins = [...new Set([...c.coins, ...s.trades.map((t) => t.symbol)])], candles = {}, missing = [];
+    const all = [...new Set(['BTCUSDT', ...s.trades.map((t) => t.symbol), ...this.engine.coins, ...this.engine.journal.filter((j) => j.facts).map((j) => j.symbol)])], coins = all.slice(0, REVIEW_COINS), candles = {}, missing = [], need = Math.min(1500, Math.ceil((Date.now() / 1000 - from) / f) + 2);
     for (const symbol of coins) {
       try {
-        let bars = await this.candles(symbol, 1500);
+        await new Promise((r) => { later(r, GAP_MS); });
+        let bars = await this.candles(symbol, need);
         for (let i = 0; i < 3 && bars.length && bars[0].time > from; i++) { const more = await this.candles(symbol, 1500, bars[0].time); if (!more.length) break; bars = [...more, ...bars]; }
         candles[symbol] = bars.filter((b) => b.time >= from && b.time <= this.engine.due).map((b) => [b.time, b.open, b.high, b.low, b.close, b.volume]);
       } catch { missing.push(symbol); }
     }
     return { app: 'wickline-bot-review', version: 1, made: new Date().toISOString(), timezone: Intl.DateTimeFormat().resolvedOptions().timeZone, mode: 'practice', cost: COST, config: c, strategy: this.chosen()?.code ?? null,
-      started: s.started, uptime: this.engine.uptime(), runs: s.runs, balance: s.balance, equity: eq, stats: statsOf(s, eq), positions: s.positions, trades: s.trades, points: s.points, journal: this.engine.journal, candles, missing };
+      started: s.started, uptime: this.engine.uptime(), runs: s.runs, balance: s.balance, equity: eq, stats: statsOf(s, eq), positions: s.positions, trades: s.trades, points: s.points, journal: this.engine.journal, universe: s.universe ?? null, candles, missing, leftOut: all.slice(REVIEW_COINS) };
   }
 
   // --- the page --------------------------------------------------------------------------------------
@@ -218,9 +232,9 @@ export class BotPage {
   }
 
   liveHtml() {
-    const s = this.state, c = s.config, eq = this.engine.equity, st = statsOf(s, eq), all = eq - c.balance, used = s.trades.length || s.positions.length || s.started, up = this.engine.uptime();
+    const s = this.state, c = s.config, eq = this.engine.equity, st = statsOf(s, eq), all = eq - c.balance, left = this.on ? this.engine.waiting().length : 0, used = s.trades.length || s.positions.length || s.started, up = this.engine.uptime();
     const next = new Date((this.engine.due + 2 * this.engine.frame) * 1000).toLocaleTimeString(locale, { hour: '2-digit', minute: '2-digit' });
-    const status = this.starting ? 'Starting…' : this.on ? (s.day?.stopped ? 'Stopped for today: daily loss limit reached' : this.engine.waiting().length ? 'Reading charts…' : `Watching ${c.coins.length} coins, next candle at ${next}`) : s.positions.length ? 'Not running: open positions aren\'t watched' : 'Not running';
+    const status = this.starting ? 'Starting…' : this.on ? (s.day?.stopped ? 'Stopped for today: daily loss limit reached' : !this.engine.coins.length ? 'Reading the coin list…' : left ? `Reading charts, ${left} to go…` : `Watching ${this.engine.coins.length} coins, next candle at ${next}`) : s.positions.length ? 'Not running: open positions aren\'t watched' : 'Not running';
     const tile = (l, v, k = '') => `<div><span>${l}</span><b class="${k}">${v}</b></div>`;
     return `<div style="display:grid;gap:12px"><div class="bt-bar"><span class="bt-tag${this.on ? ' on' : ''}">${this.on ? 'Running' : 'Off'}</span><p><b>${esc(status)}</b><small>Pretend money on live Binance Futures prices. It works while the app is open and the PC is awake.</small></p>
       ${s.positions.length && this.on ? '<button type="button" class="btn-ghost" data-do="close-all">Close all</button>' : ''}<button type="button" class="${this.on ? 'btn-ghost' : 'btn-primary'}" data-do="${this.on ? 'stop' : 'start'}"${this.starting ? ' disabled' : ''}>${this.on ? 'Stop' : 'Start'}</button></div>
@@ -244,8 +258,13 @@ export class BotPage {
       <label>Timeframe<select class="field" data-c="tf"${off}>${Object.keys(FRAMES).map((f) => `<option value="${f}"${f === c.tf ? ' selected' : ''}>${f.toUpperCase()}</option>`).join('')}</select></label>
       ${num('balance', 'Starting balance (USDT)', 100)}${num('size', 'Margin per trade (% of balance)', 1)}${num('leverage', 'Leverage', 1)}${num('max', 'Coins open at once, at most', 1)}${num('safety', 'Safety stop (% price move)', 1)}${num('dayLoss', 'Stop for the day at a loss of %', 1)}
       ${tested}<p class="bt-note wide">Each trade is about ${formatNumber(each, 2)} USDT; with ${c.max} coins open that is ${fixed(Math.min(c.leverage, (c.size * c.leverage * c.max) / 100), 1)}× your balance.</p>
-      <label class="wide">Coins (Binance Futures)<textarea class="field" data-c="coins" spellcheck="false"${off}>${c.coins.map((s) => s.replace(/USDT$/, '')).join(', ')}</textarea></label>
-      <div class="wide" style="display:flex;flex-wrap:wrap;gap:8px"><button type="button" class="btn-ghost" data-do="coins-main"${off}>15 large coins</button><button type="button" class="btn-ghost" data-do="coins-list"${off}>From my watchlist</button></div>
+      <label>Coins<select class="field" data-c="source"${off}>${Object.entries(SOURCES).map(([k, v]) => `<option value="${k}"${k === c.source ? ' selected' : ''}>${v}</option>`).join('')}</select></label>
+      ${c.source === 'volume' || c.source === 'gainers' ? num('top', 'How many coins', 10) : ''}
+      <label>Bitcoin filter<select class="field" data-c="btc"${off}>${[['off', 'Off'], ['strong', 'Skip trades strongly against it'], ['any', 'Only trade with it']].map(([k, v]) => `<option value="${k}"${k === c.btc ? ' selected' : ''}>${v}</option>`).join('')}</select></label>
+      <p class="bt-note wide">${c.source === 'list' ? '' : 'The coin list is read again at every candle. When there are more signals than free places, the first coins on the list go first. '}The Bitcoin filter looks at Bitcoin's distance from its 200-candle average: "strongly" is 8% or more on the wrong side.${btcFor(c.strategy) !== 'off' ? ' It helped this strategy in tests on 2020 to 2025, 4H.' : ''}</p>
+      ${c.source !== 'list' ? '' : `<label class="wide">My coins (Binance Futures)<textarea class="field" data-c="coins" spellcheck="false"${off}>${c.coins.map((s) => s.replace(/USDT$/, '')).join(', ')}</textarea></label>
+      <div class="wide" style="display:flex;flex-wrap:wrap;gap:8px"><button type="button" class="btn-ghost" data-do="coins-main"${off}>15 large coins</button><button type="button" class="btn-ghost" data-do="coins-list"${off}>From my watchlist</button></div>`}
+      <div class="wide"><button type="button" class="btn-ghost" data-do="tested"${off}>Use the tested settings</button></div>
       <label class="check"><input type="checkbox" data-c="shorts"${c.shorts ? ' checked' : ''}${off}>Also go short, if the strategy does</label><label class="check"><input type="checkbox" data-c="join"${c.join ? ' checked' : ''}${off}>Join trades already running when I start</label>
       <label class="check"><input type="checkbox" data-o="sound"${this.opts.sound ? ' checked' : ''}>Sound on a trade</label><label class="check"><input type="checkbox" data-o="popup"${this.opts.popup ? ' checked' : ''}>Notification on a trade</label></div>`;
   }
@@ -265,13 +284,14 @@ export class BotPage {
     if (d.o) { this.opts[d.o] = e.target.checked; store.set('botView', this.opts); return; }
     if (!d.c || this.on) return;
     const v = e.target.type === 'checkbox' ? e.target.checked : d.c === 'coins' ? e.target.value.split(/[\s,;]+/) : e.target.value;
-    this.setConfig({ [d.c]: v });
+    this.setConfig({ [d.c]: v, ...(d.c === 'strategy' ? { btc: btcFor(v) } : {}) }); // each strategy's own filter
   }
 
   setConfig(change) {
     const s = this.state, before = s.config, c = cleanConfig({ ...before, ...change });
     if (c.balance !== before.balance) { if (s.trades.length || s.positions.length) { this.toast('Press "Start over" first to change the starting balance'); c.balance = before.balance; } else s.balance = c.balance; }
     if (c.tf !== before.tf || c.strategy !== before.strategy) s.seen = {};
+    if (c.tf !== before.tf || c.source !== before.source || c.top !== before.top) s.universe = null;
     const changed = Object.keys(c).filter((k) => String(c[k]) !== String(before[k]));
     if (changed.length && s.started) this.engine.note(`Settings changed: ${changed.join(', ')}`, 'info', { event: 'settings', from: Object.fromEntries(changed.map((k) => [k, before[k]])), to: Object.fromEntries(changed.map((k) => [k, c[k]])) });
     s.config = c;
@@ -288,7 +308,7 @@ export class BotPage {
       if (this.state.positions.length && !await askConfirm('Positions from before are still open. The bot goes on with them, by the strategy chosen now.', { ok: 'Start', danger: false })) return;
       this.start();
     } else if (what === 'stop') this.stop();
-    else if (what === 'close-all') { if (await askConfirm(`Close all ${this.state.positions.length} practice positions at the price of now?`, { ok: 'Close all' })) { await this.engine.closeAll(); this.save(true); this.paint(); } } else if (what === 'coins-main') this.setConfig({ coins: BOT_DEFAULTS.coins });
+    else if (what === 'close-all') { if (await askConfirm(`Close all ${this.state.positions.length} practice positions at the price of now?`, { ok: 'Close all' })) { await this.engine.closeAll(); this.save(true); this.paint(); } } else if (what === 'tested') this.setConfig({ ...BOT_DEFAULTS, balance: this.state.config.balance }); else if (what === 'coins-main') this.setConfig({ coins: BOT_DEFAULTS.coins });
     else if (what === 'coins-list') {
       const coins = this.watchlist().filter((s) => /^BINANCEF?:.+(USDT|USDC)$/.test(s)).map((s) => s.replace(/^BINANCEF?:/, ''));
       if (coins.length) this.setConfig({ coins }); else this.toast('No Binance coins in this watchlist');
@@ -302,7 +322,7 @@ export class BotPage {
         this.toast(r.missing.length ? `Saved, but without the candles of ${r.missing.length} coins: try again later for a complete file` : 'Review file saved');
       } finally { this.making = false; this.paint(true); }
     } else if (what === 'csv') {
-      downloadFile(`wickline-bot-${new Date().toLocaleDateString('sv')}.csv`, ['Coin,Side,Quantity,Entry,Exit,Opened,Closed,Profit USDT,Profit %,Fees,Furthest up %,Furthest down %,Strategy,Timeframe,Leverage,Why', ...this.state.trades.map((t) => [t.symbol, t.side, t.qty, t.in, t.out, new Date(t.t0).toISOString(), new Date(t.t1).toISOString(), t.pnl.toFixed(4), t.pct.toFixed(3), t.fees.toFixed(4), t.up?.toFixed(3) ?? '', t.down?.toFixed(3) ?? '', `"${String(this.chosen(t.by)?.label ?? t.by ?? '').replace(/^Strategy: /, '').replace(/"/g, '""')}"`, t.tf ?? '', t.lev ?? '', `"${String(t.why).replace(/"/g, '""')}"`].join(','))].join('\n'), 'text/csv');
+      downloadFile(`wickline-bot-${new Date().toLocaleDateString('sv')}.csv`, ['Coin,Side,Quantity,Entry,Exit,Opened,Closed,Profit USDT,Profit %,Fees,Furthest up %,Furthest down %,Bitcoin vs average %,Change 24h %,Change 30d %,ATR %,Relative volume,Strategy,Timeframe,Leverage,Why', ...this.state.trades.map((t) => [t.symbol, t.side, t.qty, t.in, t.out, new Date(t.t0).toISOString(), new Date(t.t1).toISOString(), t.pnl.toFixed(4), t.pct.toFixed(3), t.fees.toFixed(4), t.up?.toFixed(3) ?? '', t.down?.toFixed(3) ?? '', t.facts?.btc ?? '', t.facts?.ch24 ?? '', t.facts?.ch30d ?? '', t.facts?.atr ?? '', t.facts?.relVol ?? '', `"${String(this.chosen(t.by)?.label ?? t.by ?? '').replace(/^Strategy: /, '').replace(/"/g, '""')}"`, t.tf ?? '', t.lev ?? '', `"${String(t.why).replace(/"/g, '""')}"`].join(','))].join('\n'), 'text/csv');
     } else if (what === 'reset') {
       if (!await askConfirm('Start over with the starting balance? The practice trades and the journal are deleted: download the review file first if you want to keep them.', { ok: 'Start over' })) return;
       const c = this.state.config;

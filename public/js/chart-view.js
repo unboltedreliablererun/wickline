@@ -227,6 +227,7 @@ export function normalizeChartState(s = {}) {
     // Price scale (the Scale menu): a saved layout's logScale migrates to the mode.
     scaleMode: ['normal', 'log', 'percent', 'indexed'].includes(s.scaleMode) ? s.scaleMode : s.logScale ? 'log' : 'normal',
     invertScale: !!s.invertScale,
+    scaleSide: s.scaleSide === 'left' ? 'left' : 'right', // the side of the chart the prices are on
     lockScale: !!s.lockScale && !!lock, // the price range is kept with it, so a reload shows the same one
     lockRange: s.lockScale ? lock : null,
     // Guide lines and the countdown label on the price scale (the Scale menu's Lines/Labels).
@@ -511,12 +512,14 @@ export class ChartView {
         ...(lang === 'en' ? {} : { dateFormat: 'yyyy-MM-dd' }),
         ...(this.tzZone ? { timeFormatter: (t) => crosshairText(this.meta, t, this.tzZone, this.tf?.daily, lang) } : {}),
       },
-      rightPriceScale: { borderColor: THEMES[currentTheme].border, scaleMargins: { top: 0.1, bottom: 0.12 } },
+      ...this.scaleSides({ borderColor: THEMES[currentTheme].border, scaleMargins: { top: 0.1, bottom: 0.12 } }),
       timeScale: {
         borderColor: THEMES[currentTheme].border, rightOffset: this.futureBars || 10, barSpacing: 8, timeVisible: true, secondsVisible: false,
         ...(this.tzZone ? { tickMarkFormatter: (t, type) => tickText(this.meta, t, this.tzZone, this.tf?.daily, type, locale) } : {}),
       },
     });
+    this.chart.timeScale().subscribeSizeChange(() => this.placeByScale()); // also when the prices get wider
+    this.placeByScale();
     this.main = null;
     this.bars = [];
     this.ha = [];
@@ -650,7 +653,7 @@ export class ChartView {
     const pane = key ? this.entryOfPane(key)?.series[0].api.getPane() : this.chart.panes()[0];
     const paneEl = pane?.getHTMLElement();
     if (!paneEl) return null;
-    const x = e.clientX - this.chartEl.getBoundingClientRect().left;
+    const x = e.clientX - this.chartEl.getBoundingClientRect().left - this.chart.priceScale('left').width();
     const y = e.clientY - paneEl.getBoundingClientRect().top;
     if (!allowOutside && !(x >= 0 && x <= this.chart.timeScale().width() && y >= 0 && y <= pane.getHeight())) return null;
     return { x, y };
@@ -784,13 +787,15 @@ export class ChartView {
     const r = this.chartEl.getBoundingClientRect(), pr = paneEl.getBoundingClientRect();
     const left = this.chart.priceScale('left').width(), right = left + this.chart.timeScale().width();
     const x = e.clientX - r.left, y = e.clientY - pr.top;
-    if (!(x >= left && x <= right + this.chart.priceScale('right').width() && y >= 0 && y < pane.getHeight())) return null;
-    // Leave a title-sized strip plus the right scale available even when a drawing shares the level.
-    const label = x >= right - Math.max(60, this.chart.options().layout.fontSize * 6);
+    const onLeft = this.state.scaleSide === 'left';
+    if (!(x >= (onLeft ? 0 : left) && x <= right + this.chart.priceScale('right').width() && y >= 0 && y < pane.getHeight())) return null;
+    // Leave a title-sized strip plus the price scale available even when a drawing shares the level.
+    const title = Math.max(60, this.chart.options().layout.fontSize * 6);
+    const label = onLeft ? x <= left + title : x >= right - title;
     const a = alertAtCoordinate(this.alertList, this.state.symbol, y,
       (price) => this.main.priceToCoordinate(price), label ? 12 : 6, this.hoveredAlertId);
     if (!a) return null;
-    if (x < right && this.paperHit(y)) return null;
+    if (x > left && x < right && this.paperHit(y)) return null;
     if (!label && d.hitTest(x - left, y)) return null; // ordinary drawing bodies retain priority
     return { id: a.id, label };
   }
@@ -866,7 +871,7 @@ export class ChartView {
       const x = e.clientX - r.left;
       const left = this.chart.priceScale('left').width();
       const width = this.chart.timeScale().width();
-      return x >= left + width && x <= left + width + this.chart.priceScale('right').width();
+      return (x >= 0 && x < left) || (x >= left + width && x <= left + width + this.chart.priceScale('right').width());
     };
     this.chartEl.addEventListener('contextmenu', (e) => {
       if (!onPriceAxis(e)) return;
@@ -1266,7 +1271,7 @@ export class ChartView {
       if (e.button !== 0 || !e.isPrimary) return;
       const wasAuto = this.isAutoScaled();
       const pane = this.chart.panes().find((p) => {
-        const r = p.getHTMLElement()?.getBoundingClientRect(), x = e.clientX - this.chartEl.getBoundingClientRect().left;
+        const r = p.getHTMLElement()?.getBoundingClientRect(), x = e.clientX - this.chartEl.getBoundingClientRect().left - this.chart.priceScale('left').width();
         return r && e.clientY >= r.top && e.clientY <= r.top + p.getHeight() && x >= 0 && x <= this.chart.timeScale().width();
       });
       const main = pane === this.chart.panes()[0];
@@ -1377,7 +1382,7 @@ export class ChartView {
     this.state.lockScale = !!range; // nothing on screen: there is no range to lock
     if (range) this.applyScaleLock();
     else {
-      // One call drives the main series' scale (the right scale it lives on).
+      // One call drives the main series' scale (the scale it lives on).
       this.main?.priceScale?.()?.setAutoScale(true);
     }
     this.hooks?.onScale?.(this);
@@ -1385,7 +1390,7 @@ export class ChartView {
 
   applyTheme() {
     const t = THEMES[currentTheme];
-    this.chart.applyOptions({ ...chartOptions(currentTheme), rightPriceScale: { borderColor: t.border }, timeScale: { borderColor: t.border } });
+    this.chart.applyOptions({ ...chartOptions(currentTheme), ...this.scaleSides({ borderColor: t.border }), timeScale: { borderColor: t.border } });
     this.drawings.setTheme({ bg: t.bg, text: t.strong });
   }
 
@@ -1972,6 +1977,34 @@ export class ChartView {
     this.hooks.onChange?.(this);
   }
 
+  /** The library's options for the price scale: `options` for both sides, only the chosen one shown. */
+  scaleSides(options) {
+    const left = this.state.scaleSide === 'left';
+    return { leftPriceScale: { ...options, visible: left }, rightPriceScale: { ...options, visible: !left } };
+  }
+
+  /** Moves the price scale to the other side of the chart, in every pane, with the prices that are on screen. */
+  setScaleSide(side) {
+    const from = this.state.scaleSide;
+    if (side === from) return;
+    const ps = this.main?.priceScale?.(), held = ps && !this.isAutoScaled() ? ps.getVisibleRange() : null;
+    this.state.scaleSide = side;
+    this.chart.applyOptions(this.scaleSides({}));
+    // New series go to the visible side by themselves; those there are moved. Volume has a scale of its own.
+    for (const pane of this.chart.panes()) for (const s of pane.getSeries()) if ((s.options().priceScaleId || from) === from) s.applyOptions({ priceScaleId: side });
+    this.applyScaleMode();
+    if (held) { this.main.priceScale().setAutoScale(false); this.setPriceRange(held); } else this.main?.priceScale?.()?.setAutoScale(true);
+    // The library lays the chart out in its next frame, and says nothing when both sides are as wide.
+    requestAnimationFrame(() => requestAnimationFrame(() => { this.placeByScale(); this.updateToLatest(); }));
+  }
+
+  /** Names and buttons over the chart keep clear of a price scale on the left (style.css). */
+  placeByScale() {
+    if (this.destroyed) return;
+    this.el.style.setProperty('--scale-left', `${this.chart.priceScale('left').width()}px`);
+    this.el.classList.toggle('scale-left', this.state.scaleSide === 'left');
+  }
+
   /** The Scale menu: modes, axis, lines and labels (scale-menu.js). */
   setScaleOption(key) {
     this.priceAxisActions?.close();
@@ -1981,6 +2014,7 @@ export class ChartView {
       if (key === 'auto') this.toggleScaleLock(false); // also after a lock or a dragged axis: Auto fits the prices again
     }
     else if (key === 'invert') s.invertScale = !s.invertScale;
+    else if (key === 'left') this.setScaleSide(s.scaleSide === 'left' ? 'right' : 'left');
     else if (key === 'lock') this.toggleScaleLock(!s.lockScale);
     else if (key === 'fit') this.toggleScaleLock(false);
     else if (['prevClose', 'dayHL', 'visibleHL'].includes(key)) s.lines[key] = !s.lines[key];
@@ -2213,7 +2247,7 @@ export class ChartView {
     ctx.scale(scale, scale);
     ctx.font = '600 14px -apple-system, "Segoe UI", Roboto, sans-serif';
     ctx.fillStyle = THEMES[currentTheme].strong;
-    ctx.fillText(`${this.ticker} · ${this.tf.label} · ${this.meta.exchange || ''}`, 12, 22);
+    ctx.fillText(`${this.ticker} · ${this.tf.label} · ${this.meta.exchange || ''}`, 12 + this.chart.priceScale('left').width(), 22);
     ctx.restore();
     canvas.toBlob((blob) => {
       const a = document.createElement('a');
@@ -2666,12 +2700,13 @@ export class ChartView {
 
   /** The "go to the latest candle" button: shown while the newest candle is off the right edge (issue #7). */
   updateToLatest(range = this.chart.timeScale().getVisibleLogicalRange()) {
+    if (this.destroyed) return;
     const btn = this.q('.to-latest');
     const off = !!range && this.bars.length > 0 && !this.replay && range.to < this.bars.length - 1.5;
     if (btn.hidden !== !off) btn.hidden = !off;
     if (!off) return;
     // Just inside the corner of the price pane: left of the price scale, above the time scale.
-    btn.style.right = `${(this.chart.priceScale('right').width() || 60) + 10}px`;
+    btn.style.right = `${(this.chart.priceScale('right').width() || (this.state.scaleSide === 'left' ? 0 : 60)) + 10}px`;
     btn.style.bottom = `${(this.chart.timeScale().height() || 28) + 10}px`;
   }
 

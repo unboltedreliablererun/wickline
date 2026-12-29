@@ -232,7 +232,16 @@ export function runBacktest(bars, rules, props = {}, onBar = null, tfSec = 86400
     bars: n,
   };
 
-  return { props: P, trades, openTrades, markers, equity, drawdown, buyHold, summary };
+  // What comes after the last bar, for the bot (bot-engine.js): the orders for the next open that would do
+  // something, the trades still open, and the exit rules with their price levels of now.
+  const staying = lots.filter((l) => !pending.some((o) => o.type === 'close' && (o.id == null || o.id === l.id)));
+  const next = {
+    orders: pending.filter((o) => o.type === 'close' || !staying.length || staying[0].side !== o.dir || staying.length < P.pyramiding).map(({ type, id, dir, qty, reason }) => ({ type, id, dir, qty, reason })),
+    lots: lots.map((l) => ({ id: l.id, side: l.side, time: bars[l.i].time })),
+    exits: rules.exits.map((r) => ({ from: r.from ?? null, stopLoss: r.stopLoss, takeProfit: r.takeProfit, trailing: r.trailing, stopPrice: valueAt(r.stopPrice, n - 1), limitPrice: valueAt(r.limitPrice, n - 1) })),
+  };
+
+  return { props: P, trades, openTrades, markers, equity, drawdown, buyHold, summary, next };
 }
 
 function stats(list, capital) {

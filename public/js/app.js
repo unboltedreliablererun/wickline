@@ -54,6 +54,7 @@ import { SymbolDetails } from './details.js';
 import { Shortcuts } from './shortcuts.js';
 import { Sync, isSyncKey } from './sync.js';
 import { KeyFileSettings } from './key-file.js';
+import { BotPage } from './bot.js';
 import { BinanceAccountView } from './binance-account.js';
 import { initHistoryUI, openHistorySettings } from './history-ui.js';
 import { createMcpBridge, mcpEnabled, setMcpEnabled, mcpSetupText } from './mcp-bridge.js';
@@ -145,6 +146,7 @@ const shortcuts = new Shortcuts([
   { id: 'keys', label: 'Show these shortcuts', key: '?', run: () => { openSettings(); shortcuts.show(); } },
 ].map((a) => ({ group: 'Chart', ...a })).concat([
   { id: 'screener', label: 'Screener', key: '', run: click('#sc-btn') },
+  { id: 'bot', label: 'Practice bot', key: '', run: click('#bot-btn') },
   { id: 'wallet', label: 'Wallet', key: '', run: click('#wallet-btn') },
   { id: 'news', label: 'News', key: '', run: click('#nw-btn') },
   { id: 'layers', label: 'Layers', key: 'Alt+L', run: () => { showTab('watchlist'); details.showLayers(); } },
@@ -2046,6 +2048,9 @@ if (!POPOUT) {
     if (ids.includes('sync')) sync.adopt(); // it asks what to do with the setups, as after typing the token
   } });
 }
+
+// Trades a strategy by itself with pretend money (js/bot.js).
+if (!POPOUT) new BotPage({ watchlist: () => watchSymbols, onPick: (full) => activeView?.setSymbol(full), toast }); // eslint-disable-line no-new
 
 /** The chart's symbol into the shown watchlist, or out of it. */
 function watchChart(add) {

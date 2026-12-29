@@ -10,6 +10,7 @@ import { TESTED } from './strategies.js';
 import { binanceGet, futuresExchangeInfo, QuoteStream } from './datafeed.js';
 import { EXCHANGES } from './crypto-screener.js';
 import { chime, popUp } from './alerts.js';
+import { showWakeHelp } from './wake-help.js';
 import { later } from './background-timer.js';
 import { askConfirm } from './confirm-dialog.js';
 import { downloadFile } from './csv.js';
@@ -475,7 +476,8 @@ export class BotPage {
       <div class="wide" style="display:flex;flex-wrap:wrap;gap:8px"><button type="button" class="btn-ghost" data-do="coins-main"${off}>15 large coins</button><button type="button" class="btn-ghost" data-do="coins-list"${off}>From my watchlist</button></div>`}
       <div class="wide"><button type="button" class="btn-ghost" data-do="tested"${off}>Use the tested settings</button></div>
       <label class="check"><input type="checkbox" data-c="shorts"${c.shorts ? ' checked' : ''}${off}>Also go short, if the strategy does</label><label class="check"><input type="checkbox" data-c="join"${c.join ? ' checked' : ''}${off}>Join trades already running when I start</label>
-      <label class="check"><input type="checkbox" data-o="sound"${this.opts.sound ? ' checked' : ''}>Sound on a trade</label><label class="check"><input type="checkbox" data-o="popup"${this.opts.popup ? ' checked' : ''}>Notification on a trade</label></div>`;
+      <label class="check"><input type="checkbox" data-o="sound"${this.opts.sound ? ' checked' : ''}>Sound on a trade</label><label class="check"><input type="checkbox" data-o="popup"${this.opts.popup ? ' checked' : ''}>Notification on a trade</label>
+      ${/Windows/.test(navigator.userAgent) ? '<p class="bt-note wide">Let the PC sleep and wake for each candle: <button type="button" class="bt-link" data-do="wake">see how</button></p>' : ''}</div>`;
   }
 
   tradesHtml() {
@@ -513,6 +515,7 @@ export class BotPage {
     if (sym) { this.onPick(`BINANCEF:${sym}`); this.lines(); setTimeout(() => this.paint(true), 60); return; }
     const mode = e.target.closest('[data-bot]')?.dataset.bot;
     if (mode) { this.bot = this.bots.find((b) => b.mode.id === mode); this.opts.mode = mode; store.set('botView', this.opts); this.paint(); return; }
+    if (what === 'wake') { showWakeHelp(); return; }
     if (what === 'key-off') { if (await askConfirm('Remove the demo key from this PC?', { ok: 'Remove' })) { this.key = await askDemo('disconnect'); this.paint(); } return; }
     if (what === 'trial') {
       this.trying = true;

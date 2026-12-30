@@ -7,6 +7,7 @@ import { BotEngine, BOT_DEFAULTS, COST, FRAMES, ORDERS, SOURCES, addedTo, btcFor
 import { DemoBroker, appHas, askApp } from './bot-demo.js';
 import { engine, scriptStore, TEMPLATES } from './scripts.js';
 import { guideFor, plan } from './bot-guide.js';
+import { aboveOf, lookAt, moodOf } from './bot-market.js';
 import { binanceGet, futuresExchangeInfo, QuoteStream } from './datafeed.js';
 import { EXCHANGES } from './crypto-screener.js';
 import { chime, popUp } from './alerts.js';
@@ -97,6 +98,8 @@ class Bot {
     this.engine = new BotEngine({ state: this.state, broker, journal: Array.isArray(journal) ? journal : [], candles: (s) => this.candles(s), run: (b, s) => this.run(b, s), onEvent: (e) => this.onEvent(e) });
     if (this.atBinance) { this.broker = broker; broker.engine = this.engine; } else this.stream = new QuoteStream((full, q) => { const s = full.slice(9); if (this.on && q.price > 0) { this.priceAt = Date.now(); this.engine.price(s, q.price).then(() => this.save()); this.soon(); } });
     // The live log: what is also in the saved log, and every coin read. Only the first is kept when the app closes.
+    this.above = new Map();
+    this.looks = [];
     this.feed = this.state.log.slice(0, 100).reverse().map((l) => ({ ...l, n: ++this.fed }));
     addEventListener('pagehide', () => { if (this.on) this.save(true); }); // the last seconds count for a trailing stop
   }
@@ -121,13 +124,37 @@ class Bot {
     this.soon();
   }
 
+  /** After a candle's round: the market at every signal goes into the journal, one coin after another. It changes no trade. */
+  async lookAround() {
+    if (this.looking || !this.looks.length) return;
+    this.looking = true;
+    const list = this.looks.splice(0), { due } = list.at(-1), gap = () => new Promise((r) => { later(r, GAP_MS); });
+    try {
+      const coins = new Set(this.engine.coins);
+      for (const s of this.above.keys()) if (!coins.has(s)) this.above.delete(s);
+      const btc = await this.candles('BTCUSDT').then((l) => l.filter((b) => b.time <= due), () => []), rates = await binanceGet('BINANCEF', '/fapi/v1/premiumIndex').then((l) => l.filter((x) => coins.has(x.symbol)).map((x) => +x.lastFundingRate * 100), () => []);
+      const m = this.state.config.tf === '4h' && btc.length ? moodOf(btc, [...this.above.values()]) : {};
+      this.engine.note('The market at this candle', 'info', { event: 'market', due, ...m, funding: rates.length ? Number((rates.reduce((a, v) => a + v, 0) / rates.length).toFixed(4)) : null });
+      let n = 0;
+      for (const x of list) {
+        if (!this.on) return;
+        await gap();
+        const close = (x.due + this.engine.frame) * 1000, fresh = Date.now() - close < this.engine.frame * 250, look = await lookAt(binanceGet, x.symbol, close, fresh); // an old signal: only what Binance keeps
+        this.engine.note(`${x.symbol}: the market at the signal`, 'info', { event: 'look', symbol: x.symbol, side: x.side, due: x.due, after: Math.round((Date.now() - close) / 1000), look });
+        if ((look.missing?.length ?? 0) < 5) n++;
+      }
+      this.tell(`Noted for the review: ${m.mood == null ? '' : `market mood ${m.mood} of 100, and `}orders and positions at ${n} of ${list.length} signal${list.length > 1 ? 's' : ''}`, 'still');
+      this.save();
+    } catch (e) { this.engine.note(`Market notes: ${e.message}`, 'error'); } finally { this.looking = false; }
+  }
+
   /** What the strategy saw on one coin. */
   scanned(symbol, r) {
     this.beat = Date.now();
     if (!r) return;
     const held = this.state.positions.find((p) => p.symbol === symbol);
     this.round.n++;
-    if (r.signals.length) this.round.signals++;
+    if (r.signals.length) { this.round.signals++; for (const side of new Set(r.signals)) this.looks.push({ symbol, side, due: this.state.seen[symbol] }); }
     this.tell(`${symbol} checked: ${r.signals.length ? `${r.signals.join(' and ')} signal` : held ? `keep the ${held.side}` : 'no signal'}${!held && !r.signals.length && r.side ? `, the strategy has been ${r.side} since ${when(r.since * 1000)}` : ''}`, 'scan', symbol);
   }
 
@@ -142,6 +169,7 @@ class Bot {
   async run(bars, symbol) {
     const s = this.chosen(), c = this.state.config;
     if (!s) throw new Error('the strategy was deleted');
+    if (c.tf === '4h') this.above.set(symbol, aboveOf(bars));
     const r = await engine().run(s.code, bars, {}, { tfSec: FRAMES[c.tf], tzOffset: 0, symbol: `BINANCEF:${symbol}`, noPlots: true, strategy: { ...COST, fillOn: 'open' } }, `bot:${s.id}`);
     if (!r.strategy?.next) throw new Error('this script isn\'t a strategy');
     return r.strategy;
@@ -254,6 +282,7 @@ class Bot {
         this.tell(`All read: ${this.round.n} coins in ${span(Date.now() - this.round.t)}, ${this.round.signals} with a signal. Next at ${clock(this.next)}`, 'still');
         this.round = null;
         this.stillAt = Date.now();
+        this.lookAround();
       } else if (!this.round && Date.now() - (this.stillAt || 0) > STILL_MS) {
         const n = this.state.positions.length;
         this.stillAt = Date.now();

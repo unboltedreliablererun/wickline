@@ -673,6 +673,9 @@ function syncHeader() {
   // 24/5 only where the server can add the overnight session (a US stock or ETF, with an Alpaca key).
   $('#night-btn').hidden = !(v.source === 'YAHOO' && intraday && typeof v.meta?.overnight === 'boolean');
   $('#night-btn').classList.toggle('on', extendedHours.on && overnightHours.on);
+  // The trading bot's Practice tab took the place of paper trading by hand. Its panel is only offered while
+  // something needs it: a bar replay, or a paper trade that is still open.
+  $('#tr-btn').hidden = !v.replay && !trading.isOpen && !trading.live.orders.length && !Object.keys(trading.live.positions).length;
   $('#chart-type').value = v.state.chartType;
   queueMicrotask(fitHeader);
   // Show the mode actually applied: with compare symbols the scale is percent

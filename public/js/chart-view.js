@@ -2375,7 +2375,36 @@ export class ChartView {
     this.hooks.onStatus?.(this);
   }
 
+  /** While the chart is hidden behind the bot: no prices, no drawing, no candles in memory. load() starts it again. */
+  rest(on) {
+    if (!!this.resting === on) return;
+    this.resting = on;
+    if (!on) { this.load(); return; }
+    this.loadGen++;
+    this.pauseReplay();
+    this.feed?.close();
+    this.feed = null;
+    for (const e of this.compareEntries.values()) e.feed?.close();
+    this.dropBars();
+    this.setStatus('connecting');
+  }
+
+  /** Takes the candles and everything calculated from them off the chart. */
+  dropBars() {
+    this.bars = [];
+    this.clearFuture();
+    this.main.setData([]);
+    this.dataGen = (this.dataGen || 0) + 1; // a script run still pending is for the bars just dropped
+    for (const entry of this.live.values()) {
+      for (const { api } of entry.series) api.setData([]);
+      this.clearScriptDrawings(entry);
+      entry.noticeState = null;
+    }
+    this.seriesLen = 0;
+  }
+
   async load() {
+    if (this.resting) return;
     this.hoveredAlertId = null;
     this.priceAxisActions?.close();
     this.shiftMeasure.cancel();
@@ -2450,16 +2479,7 @@ export class ChartView {
       if (gen !== this.loadGen) return;
       f.close();
       if (this.replay) this.endReplay();
-      this.bars = [];
-      this.clearFuture();
-      this.main.setData([]);
-      this.dataGen = (this.dataGen || 0) + 1; // a script run still pending is for the bars just dropped
-      for (const entry of this.live.values()) {
-        for (const { api } of entry.series) api.setData([]);
-        this.clearScriptDrawings(entry);
-        entry.noticeState = null;
-      }
-      this.seriesLen = 0;
+      this.dropBars();
       this.drawings.setContext(this.state.symbol, tf.sec);
       this.drawings.setBars(this.bars, 10 ** -(this.meta?.precision ?? 2));
       this.setStatus('error');

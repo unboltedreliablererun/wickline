@@ -34,7 +34,7 @@ export class MarketBrowser {
     this.active = null;
     this.message = '';
     this.quotes = new Map();
-    this.stream = new QuoteStream((full, q) => this.onQuote(full, q));
+    this.stream = new QuoteStream((full, q) => this.onQuote(full, q), { show: true });
     this.liveTimer = null;
     this.raf = null;
 

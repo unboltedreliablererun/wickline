@@ -1,6 +1,6 @@
 // The bot's own rules: which signals go first, the total loss limit, added funds. node test/bot-engine.test.mjs
 import assert from 'node:assert/strict';
-import { BotEngine, cleanConfig, newState, placeOf, practiceBroker, statsOf } from '../public/js/bot-engine.js';
+import { BotEngine, cleanConfig, levelsOf, newState, placeOf, practiceBroker, statsOf } from '../public/js/bot-engine.js';
 import { GUIDE, guideFor, plan } from '../public/js/bot-guide.js';
 
 const F = 14400;
@@ -83,6 +83,22 @@ assert.equal(cleanConfig({ order: 'x', floor: -5 }).floor, 0);
   await e.closeAll('Total loss limit');
   assert.equal(held(e), '');
 }
+{ // the bot's own take profit: the nearest target counts, for shorts below the entry, and off at 0
+  const p = { side: 'long', price: 100, id: 'x', exits: [{ takeProfit: 6 }] };
+  assert.equal(levelsOf(p, 25, 30).target, 106);
+  assert.equal(levelsOf(p, 25, 5).target, 105);
+  assert.equal(levelsOf({ ...p, exits: [] }, 25, 0).target, null);
+  assert.equal(levelsOf({ ...p, side: 'short', exits: [] }, 25, 30).target, 70);
+  const e = make({ order: 'list', target: 10 });
+  await read(e);
+  await e.price('AUSDT', 109);
+  assert.equal(held(e), 'ABC');
+  await e.price('AUSDT', 111);
+  assert.equal(held(e), 'BC');
+  assert.equal(e.state.trades[0].why, 'Take profit');
+  await read(e);
+  assert.equal(held(e), 'BC'); // not bought again
+}
 { // added money is no profit, no drop, and makes the next trade larger
   const e = make({ order: 'list' });
   e.state.points.push([T - 1000, 1000]);
@@ -97,5 +113,5 @@ assert.equal(cleanConfig({ order: 'x', floor: -5 }).floor, 0);
   T += 1000;
   assert.ok(Math.abs(statsOf(e.state, 1400).drawdown - 10) < 1e-9);
 }
-for (const key of Object.keys(GUIDE)) for (const c of [{}, { strategy: 'script:x', tf: '1h', source: 'list' }, { source: 'gainers', size: 7, floor: 350, order: 'month', shorts: false }, { source: 'all', btc: 'any', strategy: 'Golden Cross' }]) assert.doesNotMatch(guideFor(key, cleanConfig(c), 500) + plan(cleanConfig(c), 500), /undefined|NaN|null|\[object/, key);
+for (const key of Object.keys(GUIDE)) for (const c of [{}, { strategy: 'script:x', tf: '1h', source: 'list' }, { source: 'gainers', size: 7, floor: 350, target: 30, order: 'month', shorts: false }, { source: 'all', btc: 'any', strategy: 'Golden Cross' }]) assert.doesNotMatch(guideFor(key, cleanConfig(c), 500) + plan(cleanConfig(c), 500), /undefined|NaN|null|\[object/, key);
 console.log('bot engine: all ok');

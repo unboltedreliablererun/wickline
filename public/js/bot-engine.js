@@ -7,7 +7,7 @@
 
 export const BOT_DEFAULTS = Object.freeze({
   strategy: 'Supertrend + ADX', tf: '4h', source: 'volume', top: 100, btc: 'strong', coins: ['BTC', 'ETH', 'BNB', 'SOL', 'XRP', 'DOGE', 'ADA', 'AVAX', 'LINK', 'LTC', 'BCH', 'DOT', 'TRX', 'ETC', 'XLM'].map((c) => `${c}USDT`),
-  balance: 1000, size: 5, leverage: 1, max: 20, safety: 25, dayLoss: 10, floor: 0, order: 'list', shorts: true, join: false,
+  balance: 1000, size: 5, leverage: 1, max: 20, safety: 25, target: 0, dayLoss: 10, floor: 0, order: 'list', shorts: true, join: false,
 });
 export const FRAMES = Object.freeze({ '15m': 900, '1h': 3600, '4h': 14400, '1d': 86400 });
 export const COST = Object.freeze({ commission: 0.05, slippage: 0.05 }); // % per fill: Binance futures' ordinary taker fee, and a little lost on the price
@@ -31,7 +31,7 @@ export function cleanConfig(c = {}) {
   return {
     strategy, source: Object.hasOwn(SOURCES, c.source) ? c.source : c.coins ? 'list' : d.source, top: Math.round(pct(c.top, 5, 300, d.top)), btc: Object.hasOwn(BTC_FILTER, c.btc) ? c.btc : btcFor(strategy), tf: Object.hasOwn(FRAMES, c.tf) ? c.tf : d.tf, coins,
     balance: pct(c.balance, 10, 1e7, d.balance), size: pct(c.size, 0.5, 100, d.size), leverage: Math.round(pct(c.leverage, 1, 20, d.leverage)), max: Math.round(pct(c.max, 1, 40, d.max)),
-    safety: pct(c.safety, 0.5, 90, d.safety), dayLoss: pct(c.dayLoss, 1, 100, d.dayLoss), floor: pct(c.floor, 0, 1e7, d.floor), order: Object.hasOwn(ORDERS, c.order) ? c.order : d.order, shorts: c.shorts !== false, join: c.join === true,
+    safety: pct(c.safety, 0.5, 90, d.safety), target: pct(c.target, 0, 1000, d.target), dayLoss: pct(c.dayLoss, 1, 100, d.dayLoss), floor: pct(c.floor, 0, 1e7, d.floor), order: Object.hasOwn(ORDERS, c.order) ? c.order : d.order, shorts: c.shorts !== false, join: c.join === true,
   };
 }
 
@@ -52,11 +52,12 @@ export const practiceBroker = {
   close: async (p, price) => { const px = price * (1 - (p.side === 'long' ? 1 : -1) * COST.slippage / 100); return { price: px, fee: px * p.qty * COST.commission / 100 }; },
 };
 
-/** A position's stop and target now: { stop, target, why }. The nearest stop counts. */
-export function levelsOf(p, safety) {
+/** A position's stop and target now: { stop, target, why }. The nearest counts. take: the bot's own take profit, %, 0: none. */
+export function levelsOf(p, safety, take = 0) {
   const long = p.side === 'long', off = (v, up) => p.price * (1 + (up ? 1 : -1) * v / 100);
   let stop = off(safety, !long), why = 'Safety stop', target = null;
   const nearer = (v, reason) => { if (v > 0 && (long ? v > stop : v < stop)) { stop = v; why = reason; } }, sooner = (v) => { if (v > 0 && (target == null || (long ? v < target : v > target))) target = v; };
+  if (take > 0) sooner(off(take, long));
   for (const x of p.exits || []) {
     if (x.from != null && x.from !== p.id) continue;
     if (x.stopLoss > 0) nearer(off(x.stopLoss, !long), 'Stop loss');
@@ -131,7 +132,7 @@ export class BotEngine {
     for (const p of mine()) {
       for (const b of bars) {
         if (b.time * 1000 < p.checked) continue;
-        const long = p.side === 'long', { stop, target, why } = levelsOf(p, this.c.safety);
+        const long = p.side === 'long', { stop, target, why } = levelsOf(p, this.c.safety, this.c.target);
         if (this.broker.remote) { /* Binance's own stop was there: bot-demo.js finds out */ } else if (long ? b.low <= stop : b.high >= stop) { await this.close(p, long ? Math.min(stop, b.open) : Math.max(stop, b.open), why); break; } else if (target != null && (long ? b.high >= target : b.low <= target)) { await this.close(p, target, 'Take profit'); break; }
         p.best = long ? Math.max(p.best, b.high) : Math.min(p.best, b.low);
         p.worst = long ? Math.min(p.worst ?? p.price, b.low) : Math.max(p.worst ?? p.price, b.high);
@@ -245,7 +246,7 @@ export class BotEngine {
     if (!(price > 0)) return;
     this.prices.set(symbol, price);
     for (const p of this.state.positions.filter((x) => x.symbol === symbol)) {
-      const long = p.side === 'long', { stop, target, why } = levelsOf(p, this.c.safety); // before this price moves a trailing stop
+      const long = p.side === 'long', { stop, target, why } = levelsOf(p, this.c.safety, this.c.target); // before this price moves a trailing stop
       p.last = price;
       p.checked = Math.max(p.checked, this.now());
       if (p.leaving) await this.close(p, price, p.leaving);

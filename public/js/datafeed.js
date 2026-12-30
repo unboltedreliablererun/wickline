@@ -1027,8 +1027,16 @@ export async function loadUniverse(id) {
  * useCredits: on a static site, may spend the visitor's Twelve Data credits on quotes
  * (watchlist and alerts yes; the Markets browser no).
  */
+/** Streams that only show prices rest while their lists and charts are hidden behind the bot; alerts and trades go on. */
+const shown = new Set();
+let resting = false;
+export function restQuotes(on) { if (on === resting) return; resting = on; for (const s of shown) s.restart(); }
+
 export class QuoteStream {
-  constructor(onQuote, { useCredits = false } = {}) {
+  /** show: the prices are only shown, see restQuotes. */
+  constructor(onQuote, { useCredits = false, show = false } = {}) {
+    if (show) shown.add(this);
+    this.show = show;
     this.userQuote = onQuote;
     // Every source reports through this; a formula's legs are computed into its own quote (route).
     this.onQuote = (full, q) => this.route(full, q);
@@ -1061,6 +1069,7 @@ export class QuoteStream {
     this.timers = [];
     this.unsubs.forEach((u) => u());
     this.unsubs = [];
+    if (this.show && resting) return;
 
     // A formula streams its legs' quotes (each leg once, shared with the list's own symbols).
     this.formulas = new Map();

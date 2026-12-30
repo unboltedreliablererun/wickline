@@ -2,7 +2,7 @@
 // (watchlist, markets, alerts), search, indicators dialog, script editor, pop-out windows
 // and keyboard shortcuts. Each chart is a ChartView.
 
-import { parseSymbol, displayTicker, isCryptoSymbol, QuoteStream, SOURCES, loadUniverse, extendedHours, overnightHours, usNames } from './datafeed.js';
+import { parseSymbol, displayTicker, isCryptoSymbol, QuoteStream, restQuotes, SOURCES, loadUniverse, extendedHours, overnightHours, usNames } from './datafeed.js';
 import { tfById, tfIdOf } from './timeframes.js';
 import { TimeframeBar, IntervalBox } from './timeframe-ui.js';
 import { ScaleMenu } from './scale-menu.js';
@@ -307,6 +307,17 @@ function createView(state) {
   return v;
 }
 
+// Only the trading bot is shown (its button "Show only the bot"): what's hidden stops working, too.
+let botAlone = false;
+function setBotAlone(on) {
+  if (on === botAlone) return;
+  botAlone = on;
+  document.body.classList.toggle('bot-alone', on);
+  restQuotes(on);
+  for (const v of views) v.rest(on);
+  syncTitle();
+}
+
 function newChartState() {
   const base = activeView?.state || ws.charts[0] || normalizeChartState();
   const used = new Set(ws.charts.map((s) => s.symbol));
@@ -327,6 +338,7 @@ function applyLayout(id) {
     const v = createView(ws.charts[i]);
     ws.charts[i] = v.state;
     views.push(v);
+    if (botAlone) v.rest(true);
     v.load();
   }
   chartsEl.dataset.layout = layout.id;
@@ -661,6 +673,9 @@ function syncHeader() {
   // 24/5 only where the server can add the overnight session (a US stock or ETF, with an Alpaca key).
   $('#night-btn').hidden = !(v.source === 'YAHOO' && intraday && typeof v.meta?.overnight === 'boolean');
   $('#night-btn').classList.toggle('on', extendedHours.on && overnightHours.on);
+  // The trading bot's Practice tab took the place of paper trading by hand. Its panel is only offered while
+  // something needs it: a bar replay, or a paper trade that is still open.
+  $('#tr-btn').hidden = !v.replay && !trading.isOpen && !trading.live.orders.length && !Object.keys(trading.live.positions).length;
   $('#chart-type').value = v.state.chartType;
   queueMicrotask(fitHeader);
   // Show the mode actually applied: with compare symbols the scale is percent
@@ -955,10 +970,11 @@ function syncStatus() {
 
 // The window's title: price, the day's change (24 hours for crypto, as in the watchlist), name.
 let titleQuote = null, titleWait = null;
-const titleStream = new QuoteStream((full, q) => { if (full === titleStream.symbols[0] && Number.isFinite(q.change)) { titleQuote = { full, change: q.change }; syncTitle(); } });
+const titleStream = new QuoteStream((full, q) => { if (full === titleStream.symbols[0] && Number.isFinite(q.change)) { titleQuote = { full, change: q.change }; syncTitle(); } }, { show: true });
 /** A symbol's short name: a crypto pair without its USDT. */
 const shortName = (full) => (isCryptoSymbol(full) && !isFormula(full) ? displayTicker(full).replace(/(.)[-_/]?USDT(\.P)?$/, '$1') : displayTicker(full));
 function syncTitle() {
+  if (botAlone) { document.title = 'Trading bot'; return; }
   const v = activeView;
   if (!v) return;
   const last = v.lastBar, full = v.state.symbol, name = shortName(full);
@@ -2053,7 +2069,7 @@ if (!POPOUT) {
 if (!POPOUT) setupWakeHelp();
 
 // Trades a strategy by itself with pretend money (js/bot.js).
-if (!POPOUT) new BotPage({ watchlist: () => watchSymbols, onPick: (full) => activeView?.setSymbol(full), view: () => activeView, toast }); // eslint-disable-line no-new
+if (!POPOUT) new BotPage({ watchlist: () => watchSymbols, onPick: (full) => activeView?.setSymbol(full), view: () => activeView, alone: setBotAlone, toast }); // eslint-disable-line no-new
 
 /** The chart's symbol into the shown watchlist, or out of it. */
 function watchChart(add) {
@@ -2066,6 +2082,7 @@ function watchChart(add) {
 const isTyping = (e) => e.target instanceof Element && !!e.target.closest('input, textarea, select, [contenteditable]');
 const anyModal = () => !$('#search-modal').hidden || !indModal.hidden || !alertModal.hidden || !alertLineModal.hidden || !appearModal.hidden || !settingsModal.hidden;
 document.addEventListener('keydown', (e) => {
+  if (botAlone) return; // the keys are the hidden charts'
   if (e.key === 'Escape') {
     if (search.isOpen) { search.close(); return; }
     if (!indModal.hidden) { indModal.hidden = true; return; }

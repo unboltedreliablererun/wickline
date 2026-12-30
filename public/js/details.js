@@ -108,7 +108,7 @@ export class SymbolDetails {
     this.cache = new Map(); // full symbol → { t, bars, meta } or { t, error }
     this.news = new Map();  // news symbol → { t, stories }
     this.state = { open: true, height: 410, ...store.get('details', {}) };
-    this.stream = new QuoteStream((full, q) => { if (full === this.symbol) { this.quote = q; this.paint(); } });
+    this.stream = new QuoteStream((full, q) => { if (full === this.symbol) { this.quote = q; this.paint(); } }, { show: true });
     this.visible = false;
     this.head.addEventListener('click', (e) => { if (e.target.closest('button')) this.toggle(); });
     this.el.querySelector('.sd-tabs').addEventListener('click', (e) => {

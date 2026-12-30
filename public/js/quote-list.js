@@ -29,7 +29,7 @@ export class QuoteList {
     this.sortBy = 'pct'; // 'pct': % change, 'abs': change
     this.quotes = new Map();
     this.names = new Map(); // full symbol -> the company's or fund's name
-    this.stream = new QuoteStream((full, q) => this.onQuote(full, q), { useCredits: !!opts.useCredits });
+    this.stream = new QuoteStream((full, q) => this.onQuote(full, q), { useCredits: !!opts.useCredits, show: true });
     el.addEventListener('click', (e) => {
       if (this.dragged) return; // the click that ends a drag
       const sec = e.target.closest('.wl-sec');

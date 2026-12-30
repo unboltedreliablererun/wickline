@@ -29,11 +29,15 @@ const when = (ms) => new Date(ms).toLocaleString(locale, { day: 'numeric', month
 
 const CSS_TEXT = `
 .bot-panel { height: 400px; container-type: inline-size; } .bot-panel .ed-bar { gap: 8px; } .bot-panel .ed-bar button { flex: none; } .bt-views { display: flex; gap: 2px; } .bt-views button { padding: 5px 10px; border-radius: 7px; color: var(--muted); font-size: 13px; white-space: nowrap; } .bt-views button[aria-selected="true"] { background: var(--panel-2); color: var(--text-strong); font-weight: 600; }
-.bt-body { flex: 1; min-height: 0; overflow-y: auto; padding: 12px 14px; font-variant-numeric: tabular-nums; } .bt-body.live { display: grid; grid-template-columns: minmax(0, 1fr) minmax(300px, 34%); gap: 14px; overflow: hidden; } .bt-main { display: grid; gap: 12px; align-content: start; overflow-y: auto; min-height: 0; } .bt-side { display: flex; flex-direction: column; min-height: 0; border: 1px solid var(--border); border-radius: 10px; } .bt-page { display: grid; gap: 14px; max-width: 1100px; }
-@container (max-width: 820px) { .bt-body.live { display: block; overflow-y: auto; } .bt-side { height: 300px; margin-top: 12px; } }
+.bt-body { flex: 1; min-height: 0; overflow-y: auto; padding: 12px 14px; font-variant-numeric: tabular-nums; } .bt-body.live { display: grid; grid-template-columns: minmax(0, 1fr) 14px minmax(0, var(--log-w, 34%)); overflow: hidden; } .bt-main { display: grid; gap: 12px; align-content: start; overflow-y: auto; min-height: 0; } .bt-side { display: flex; flex-direction: column; min-height: 0; border: 1px solid var(--border); border-radius: 10px; } .bt-page { display: grid; gap: 14px; max-width: 1100px; }
+.bt-split { position: relative; cursor: col-resize; touch-action: none; outline: none; } .bt-split::before { content: ""; position: absolute; inset: 0 5px; border-radius: 2px; } .bt-split::after { content: ""; position: absolute; top: 50%; left: 50%; width: 4px; height: 36px; border-radius: 2px; background: var(--border); translate: -50% -50%; } .bt-split:hover::before, .bt-split:focus-visible::before, .bt-split.drag::before { background: var(--border); } .bt-split:hover::after, .bt-split:focus-visible::after, .bt-split.drag::after { background: var(--muted); }
+.bt-zoom { display: flex; align-items: center; } .bt-zoom button { min-width: 28px; height: 30px; padding: 0 6px; border-radius: 7px; color: var(--muted); font-weight: 600; font-size: 13px; font-variant-numeric: tabular-nums; } .bt-zoom button:hover:not(:disabled) { background: var(--panel-2); color: var(--text-strong); } .bt-zoom button:disabled { opacity: .35; }
+body.bot-alone { display: flex; } body.bot-alone > :is(.topbar, .toolbar, .watchlist, .statusbar), body.bot-alone .workspace > :not(#bot-panel) { display: none !important; } body.bot-alone .workspace { flex: 1; min-width: 0; height: 100%; } body.bot-alone #bot-panel { flex: 1; height: auto !important; border-top: 0; } body.bot-alone #bot-panel > .ed-resize { display: none; } .bt-alone[aria-pressed="true"] { color: var(--accent-text); }
+@container (max-width: 1080px) { .bot-panel .ed-title { display: none; } } @container (max-width: 940px) { .bot-panel .ed-bar { flex-wrap: wrap; height: auto; padding-block: 5px; row-gap: 5px; overflow: visible; } }
+@container (max-width: 820px) { .bt-body.live { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr) 14px minmax(0, var(--log-h, 45%)); } .bt-split { cursor: row-resize; } .bt-split::before { inset: 5px 0; } .bt-split::after { width: 36px; height: 4px; } }
 .bt-pulse { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 16px; color: var(--muted); font-size: 12.5px; } .bt-pulse b { color: var(--text-strong); font-weight: 600; } .bt-pulse .bad { color: var(--down); font-weight: 600; } .bt-tag.on::before { content: ""; display: inline-block; width: 7px; height: 7px; margin-right: 6px; border-radius: 50%; background: currentColor; animation: bt-beat 1.6s infinite; } @keyframes bt-beat { 50% { opacity: .25; } } @media (prefers-reduced-motion: reduce) { .bt-tag.on::before { animation: none; } }
 .bt-prog { height: 4px; border-radius: 2px; background: var(--panel-2); overflow: hidden; } .bt-prog i { display: block; height: 100%; background: var(--up); }
-.bt-cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(250px, 1fr)); gap: 10px; } .bt-pos { padding: 10px 12px; border: 1px solid var(--border); border-radius: 10px; cursor: pointer; } .bt-pos:hover, .bt-pos:focus-visible { border-color: var(--muted); } .bt-pos.shown { border-color: var(--accent); }
+.bt-cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(285px, 100%), 1fr)); gap: 10px; } .bt-pos { padding: 10px 12px; border: 1px solid var(--border); border-radius: 10px; cursor: pointer; } .bt-pos:hover, .bt-pos:focus-visible { border-color: var(--muted); } .bt-pos.shown { border-color: var(--accent); }
 .bt-ptop { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; margin-bottom: 8px; font-size: 13px; } .bt-ptop b { color: var(--text-strong); } .bt-ptop i { display: grid; place-items: center; width: 17px; height: 17px; border-radius: 4px; background: #B73535; color: #fff; font: 700 11px/1 system-ui, sans-serif; } .bt-ptop i.long { background: #1B7F5C; } .bt-ptop span { padding: 1px 6px; border-radius: 4px; background: var(--panel-2); font-size: 11px; } .bt-ptop button { margin-left: auto; padding: 2px 9px; border: 1px solid var(--border); border-radius: 6px; color: var(--text); font-size: 12px; } .bt-ptop button:hover { color: var(--text-strong); border-color: var(--muted); }
 .bt-row { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; margin-top: 8px; } .bt-row.big { grid-template-columns: repeat(2, minmax(0, 1fr)); margin-top: 0; } .bt-row div:last-child { text-align: right; } .bt-pos small { display: block; color: var(--muted); font-size: 11px; } .bt-row b { display: block; overflow-wrap: anywhere; color: var(--text-strong); font-size: 12.5px; font-weight: 600; } .bt-row.big b { font-size: 18px; font-weight: 700; } .bt-row b.up { color: var(--up); } .bt-row b.down { color: var(--down); } .bt-foot { margin-top: 8px; padding-top: 7px; border-top: 1px solid var(--border); }
 .bt-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding: 12px 14px; border: 1px solid var(--border); border-radius: 10px; } .bt-bar p { flex: 1; min-width: 220px; margin: 0; } .bt-bar p b { display: block; color: var(--text-strong); font-size: 14px; } .bt-bar small { color: var(--muted); font-size: 12px; }
@@ -384,9 +388,10 @@ class Bot {
 }
 
 export class BotPage {
-  /** watchlist(): the shown list's symbols; onPick(symbol): opens a chart; view(): the active chart. */
-  constructor({ watchlist, onPick, toast, view = () => null }) {
-    Object.assign(this, { watchlist, onPick, toast, view });
+  /** watchlist(): the shown list's symbols; onPick(symbol): opens a chart; view(): the active chart; alone(on): hides everything else. */
+  constructor({ watchlist, onPick, toast, view = () => null, alone = () => {} }) {
+    Object.assign(this, { watchlist, toast, view, alone });
+    this.onPick = (symbol) => { this.setAlone(false); onPick(symbol); };
     this.opts = { sound: true, popup: true, scans: true, height: 400, open: true, ...store.get('botView', {}) };
     this.keys = {}; // of the demo and of the real account, as the app tells them: never the keys themselves
     this.charts = new Map();
@@ -409,13 +414,16 @@ export class BotPage {
     el.className = 'editor bot-panel';
     el.hidden = true;
     el.setAttribute('aria-label', 'Trading bot');
-    el.innerHTML = `<div class="ed-resize" title="Drag to resize"></div><div class="ed-bar"><span class="ed-title">Trading bot</span><div data-bt="tabs"></div><div data-bt="views"></div><span class="spacer"></span><div data-bt="acts" style="display:flex;gap:8px"></div><button type="button" class="tb-btn icon close" title="Close: the bot goes on" aria-label="Close">×</button></div>
-      <div class="bt-body live" data-part="live"><div class="bt-main" data-bt="live"></div><div class="bt-side"><div class="bt-lhead"><b>Live log</b><label><input type="checkbox" data-o="scans"> Every coin checked</label></div><div class="bt-log" role="log" tabindex="0"></div></div></div>
+    el.innerHTML = `<div class="ed-resize" title="Drag to resize"></div><div class="ed-bar"><span class="ed-title">Trading bot</span><div data-bt="tabs"></div><div data-bt="views"></div><span class="spacer"></span><div class="bt-zoom" role="group" aria-label="Text size of this panel"><button type="button" data-zoom="-10" title="Smaller" aria-label="Smaller">−</button><button type="button" data-zoom="0" title="Back to 100%"></button><button type="button" data-zoom="10" title="Larger" aria-label="Larger">+</button></div><div data-bt="acts" style="display:flex;gap:8px"></div><button type="button" class="tb-btn icon bt-alone" aria-label="Show only the bot"></button><button type="button" class="tb-btn icon close" title="Close: the bot goes on" aria-label="Close">×</button></div>
+      <div class="bt-body live" data-part="live"><div class="bt-main" data-bt="live"></div><div class="bt-split" role="separator" tabindex="0" aria-label="Size of the live log" title="Drag to resize. Double-click: as it was"></div><div class="bt-side"><div class="bt-lhead"><b>Live log</b><label><input type="checkbox" data-o="scans"> Every coin checked</label></div><div class="bt-log" role="log" tabindex="0"></div></div></div>
       <div class="bt-body" data-part="page" hidden><div class="bt-page" data-bt="page"></div></div>`;
     $('#screener').after(el);
     this.log = $('.bt-log', el);
     $('[data-o="scans"]', el).checked = this.opts.scans;
     this.setHeight(this.opts.height);
+    this.setZoom(this.opts.zoom);
+    this.setAlone(!!this.opts.alone, false);
+    this.splitter($('.bt-split', el));
     $('.ed-resize', el).addEventListener('pointerdown', (e) => {
       e.preventDefault();
       const move = (ev) => this.setHeight(this.el.getBoundingClientRect().bottom - ev.clientY), up = () => { removeEventListener('pointermove', move); removeEventListener('pointerup', up); store.set('botView', this.opts); dispatchEvent(new Event('resize')); };
@@ -429,7 +437,7 @@ export class BotPage {
     this.helpEvents(el);
     for (const b of this.bots) if (b.again && (!b.atBinance || appHas(b.mode.id))) b.start(true);
     if (this.opts.open && this.bots.some((b) => b.again)) { this.bot = this.bot.again ? this.bot : this.bots.find((b) => b.again); this.open(); } // running before: its place is there again
-    setInterval(() => { this.lines(); if (!this.el.hidden && this.bot.on) this.soon(); }, 1000); // the clocks go on between prices
+    setInterval(() => { if (!this.opts.alone) this.lines(); if (!this.el.hidden && this.bot.on) this.soon(); }, 1000); // the clocks go on between prices
     for (const id of ['demo', 'live']) if (appHas(id)) askApp(id, 'status').then((r) => { this.keys[id] = r; this.paint(); }, () => {});
   }
 
@@ -439,6 +447,57 @@ export class BotPage {
     this.el.style.height = `${this.opts.height}px`;
   }
 
+  /** Only the bot in the window: the charts and lists are hidden and rest, which saves work. The app remembers it. */
+  setAlone(on, keep = true) {
+    const b = $('.bt-alone', this.el), text = on ? 'Show the charts again' : 'Show only the bot: hides the charts and lists, and pauses them';
+    b.innerHTML = `<svg viewBox="0 0 24 24" width="17" height="17" aria-hidden="true"><path d="${on ? 'M9 4v5H4M15 4v5h5M9 20v-5H4M15 20v-5h5' : 'M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5'}" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
+    b.title = text;
+    b.setAttribute('aria-label', text.replace(/:.*/, ''));
+    b.setAttribute('aria-pressed', on);
+    if (keep && !!this.opts.alone === on) return;
+    this.opts.alone = on;
+    this.alone(on);
+    if (on && this.el.hidden) { this.el.hidden = false; this.opts.open = true; this.paint(); }
+    if (keep) { store.set('botView', this.opts); dispatchEvent(new Event('resize')); }
+  }
+
+  /** The size of everything under the panel's bar, %. */
+  setZoom(z = 100) {
+    this.opts.zoom = Math.max(50, Math.min(150, Math.round(z / 10) * 10 || 100));
+    for (const x of this.el.querySelectorAll('.bt-body')) x.style.zoom = this.opts.zoom / 100;
+    const [less, now, more] = this.el.querySelectorAll('[data-zoom]');
+    less.disabled = this.opts.zoom <= 50;
+    more.disabled = this.opts.zoom >= 150;
+    now.textContent = `${this.opts.zoom}%`;
+    now.setAttribute('aria-label', `Text size ${this.opts.zoom}%, back to 100%`);
+  }
+
+  /** The bar between the positions and the log: beside each other, or, in a narrow panel, one above the other. */
+  splitter(bar) {
+    const body = bar.parentElement, flat = () => getComputedStyle(bar).cursor === 'row-resize', set = (v) => {
+      const key = flat() ? 'logH' : 'logW';
+      if (v == null) delete this.opts[key]; else this.opts[key] = Math.round(Math.max(15, Math.min(80, v)) * 10) / 10;
+      show();
+    }, show = () => {
+      for (const [k, name] of [['logW', '--log-w'], ['logH', '--log-h']]) if (this.opts[k] > 0) body.style.setProperty(name, `${this.opts[k]}%`); else body.style.removeProperty(name);
+      bar.setAttribute('aria-valuenow', Math.round(now()));
+    }, now = () => this.opts[flat() ? 'logH' : 'logW'] ?? (flat() ? 45 : 34), keep = () => store.set('botView', this.opts);
+    show();
+    bar.addEventListener('pointerdown', (e) => {
+      if (e.button) return;
+      e.preventDefault();
+      bar.focus({ focusVisible: false });
+      bar.setPointerCapture(e.pointerId);
+      bar.classList.add('drag');
+      const r = body.getBoundingClientRect(), move = (ev) => set(flat() ? ((r.bottom - ev.clientY) / r.height) * 100 : ((r.right - ev.clientX) / r.width) * 100);
+      const up = () => { bar.classList.remove('drag'); bar.removeEventListener('pointermove', move); keep(); };
+      bar.addEventListener('pointermove', move);
+      bar.addEventListener('lostpointercapture', up, { once: true });
+    });
+    bar.addEventListener('dblclick', () => { set(null); keep(); });
+    bar.addEventListener('keydown', (e) => { const d = { ArrowLeft: 4, ArrowUp: 4, ArrowRight: -4, ArrowDown: -4 }[e.key]; if (d) { e.preventDefault(); set(now() + d); keep(); } });
+  }
+
   open() {
     this.el.hidden = false;
     this.opts.open = true;
@@ -446,7 +505,7 @@ export class BotPage {
     dispatchEvent(new Event('resize'));
   }
 
-  close() { this.el.hidden = true; this.opts.open = false; store.set('botView', this.opts); dispatchEvent(new Event('resize')); }
+  close() { this.setAlone(false); this.el.hidden = true; this.opts.open = false; store.set('botView', this.opts); dispatchEvent(new Event('resize')); }
 
   toggle() { if (this.el.hidden) { this.open(); store.set('botView', this.opts); } else this.close(); }
 
@@ -505,7 +564,7 @@ export class BotPage {
 
   /** An open position as Binance's app shows it; a click opens its chart. */
   card(p) {
-    const b = this.bot, long = p.side === 'long', mark = b.engine.prices.get(p.symbol) ?? p.last, v = b.engine.profit(p), size = p.qty * mark, lev = p.lev || 1, margin = (p.qty * p.price) / lev, { stop, target, why } = levelsOf(p, b.state.config.safety), coin = p.symbol.replace(/USD[TC]$/, ''), liq = b.atBinance ? b.broker.account?.liq?.[p.symbol] : null;
+    const b = this.bot, long = p.side === 'long', mark = b.engine.prices.get(p.symbol) ?? p.last, v = b.engine.profit(p), size = p.qty * mark, lev = p.lev || 1, margin = (p.qty * p.price) / lev, { stop, target, why } = levelsOf(p, b.state.config.safety, b.state.config.target), coin = p.symbol.replace(/USD[TC]$/, ''), liq = b.atBinance ? b.broker.account?.liq?.[p.symbol] : null;
     const cell = (label, value, c = '', more = '') => `<div><small>${label}</small><b class="${c}">${value}</b>${more ? `<small>${more}</small>` : ''}</div>`, away = (x) => `${signed((x / mark - 1) * 100, 1)}%`;
     return `<div class="bt-pos${this.view()?.state?.symbol === `BINANCEF:${p.symbol}` ? ' shown' : ''}" data-sym="${esc(p.symbol)}" tabindex="0" role="button" aria-label="Open the chart of ${esc(p.symbol)}"><div class="bt-ptop"><i class="${p.side}" title="${long ? 'Long' : 'Short'}">${long ? 'B' : 'S'}</i><b>${esc(p.symbol)}</b><span>Perp</span><span>${long ? 'Long' : 'Short'} ${lev}x</span><button type="button" data-close="${esc(p.key)}">Close</button></div>
       <div class="bt-row big">${cell('PNL (USDT)', signed(v), cls(v))}${cell('ROI', `${signed((v / margin) * 100)}%`, cls(v))}</div>
@@ -517,7 +576,7 @@ export class BotPage {
   /** The shown bot's entry and stop on the active chart. */
   lines() {
     const v = this.view(), d = this.drawn, b = this.bot, mine = v?.main && v.state?.symbol?.startsWith('BINANCEF:') ? b.state.positions.filter((p) => `BINANCEF:${p.symbol}` === v.state.symbol) : [];
-    const want = mine.flatMap((p) => [[p.price, `Bot ${p.side}`, p.side === 'long' ? '#26C6DA' : '#FFA726', 2], [levelsOf(p, b.state.config.safety).stop, 'Bot stop', '#EC5246', 1]]), sig = JSON.stringify(want);
+    const want = mine.flatMap((p) => { const { stop, target } = levelsOf(p, b.state.config.safety, b.state.config.target); return [[p.price, `Bot ${p.side}`, p.side === 'long' ? '#26C6DA' : '#FFA726', 2], [stop, 'Bot stop', '#EC5246', 1], ...(target ? [[target, 'Bot target', '#2BB38A', 1]] : [])]; }), sig = JSON.stringify(want);
     if (d?.main === v?.main && d?.sig === sig) return;
     for (const l of d?.lines || []) try { d.main.removePriceLine(l); } catch { /* that chart is gone */ }
     this.drawn = v?.main ? { main: v.main, sig, lines: want.map(([price, title, color, lineStyle]) => v.main.createPriceLine({ price, title, color, lineWidth: 1, lineStyle, axisLabelVisible: true })) } : null;
@@ -582,7 +641,7 @@ export class BotPage {
     const each = eq * (c.size / 100) * c.leverage;
     return `<h4>Settings${this.bot.on ? ' <span class="bt-note">(stop the bot to change them)</span>' : ''}</h4><div class="bt-plan" style="margin-bottom:14px"><h4>How it will run</h4>${plan(c, eq)}</div><div class="bt-form">
       ${pick('strategy', 'Strategy', list.map((x) => [x.id, x.label.replace(/^Strategy: /, '')]))}${pick('tf', 'Timeframe', Object.keys(FRAMES).map((f) => [f, f.toUpperCase()]))}
-      ${num('balance', 'Starting balance (USDT)', 100)}${num('size', 'Margin per trade (% of balance)', 1)}${num('leverage', 'Leverage', 1)}${num('max', 'Coins open at once, at most', 1)}${num('safety', 'Safety stop (% price move)', 1)}${num('dayLoss', 'Stop for the day at a loss of %', 1)}${num('floor', 'Total loss limit (USDT, 0: off)', 10)}
+      ${num('balance', 'Starting balance (USDT)', 100)}${num('size', 'Margin per trade (% of balance)', 1)}${num('leverage', 'Leverage', 1)}${num('max', 'Coins open at once, at most', 1)}${num('safety', 'Safety stop (% price move)', 1)}${num('target', 'Take profit (% price move, 0: off)', 5)}${num('dayLoss', 'Stop for the day at a loss of %', 1)}${num('floor', 'Total loss limit (USDT, 0: off)', 10)}
       <p class="bt-note wide">Each trade is about ${formatNumber(each, 2)} USDT; with ${c.max} coins open that is ${fixed(Math.min(c.leverage, (c.size * c.leverage * c.max) / 100), 1)}× your balance.</p>
       ${pick('source', 'Coins', Object.entries(SOURCES))}${c.source === 'volume' || c.source === 'gainers' ? num('top', 'How many coins', 10) : ''}${pick('btc', 'Bitcoin filter', [['off', 'Off'], ['strong', 'Skip trades strongly against it'], ['any', 'Only trade with it']])}${pick('order', 'Which trades go first', Object.entries(ORDERS))}
       ${c.source !== 'list' ? '' : `<label class="wide">My coins (Binance Futures)<textarea class="field" data-c="coins" spellcheck="false"${off}>${c.coins.map((s) => s.replace(/USDT$/, '')).join(', ')}</textarea></label>
@@ -683,6 +742,9 @@ export class BotPage {
 
   async onClick(e) {
     if (e.target.closest('.close')) { this.close(); return; }
+    if (e.target.closest('.bt-alone')) { this.unhelp(); this.setAlone(!this.opts.alone); return; }
+    const zoom = e.target.closest('[data-zoom]')?.dataset.zoom;
+    if (zoom) { this.unhelp(); this.setZoom(+zoom ? this.opts.zoom + Number(zoom) : 100); store.set('botView', this.opts); return; }
     const ask = e.target.closest('[data-help]');
     if (ask) { if (this.tip?.btn === ask && this.tip.pinned) this.unhelp(); else this.help(ask, true); return; }
     const sym = e.target.closest('[data-sym]')?.dataset.sym, what = e.target.closest('[data-do]')?.dataset.do;

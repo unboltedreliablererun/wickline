@@ -15,7 +15,7 @@ const MAX_TRADES = 1000, MAX_LOG = 200, MAX_POINTS = 4000, MAX_JOURNAL = 5000, M
 /** Where the coins come from: an own list, or the Screener's coins, read again at every candle. */
 export const SOURCES = Object.freeze({ volume: 'Most traded (Screener)', gainers: 'Top gainers, 24h (Screener)', all: 'All coins (Screener)', list: 'My own list' });
 /** Leaves out trades against Bitcoin's trend: the most its price may be on the wrong side of its 200-candle average, %. */
-export const BTC_FILTER = Object.freeze({ off: Infinity, strong: 8, any: 0 });
+export const BTC_FILTER = Object.freeze({ off: Infinity, strong: 8, any: 0, reverse: 8 });
 /** Which signals go first when there are more than free places. */
 export const ORDERS = Object.freeze({ list: 'As the coins are listed', month: 'By last month\'s move' });
 /** 0: the coin moved 20 to 35% in 30 days, the trade's way. 2: more than 20% against the trade. 1: anything else. */
@@ -34,6 +34,10 @@ export function cleanConfig(c = {}) {
     safety: pct(c.safety, 0.5, 90, d.safety), target: pct(c.target, 0, 1000, d.target), dayLoss: pct(c.dayLoss, 1, 100, d.dayLoss), floor: pct(c.floor, 0, 1e7, d.floor), order: Object.hasOwn(ORDERS, c.order) ? c.order : d.order, shorts: c.shorts !== false, join: c.join === true,
   };
 }
+
+const other = (side) => (side === 'long' ? 'short' : 'long');
+/** The side the strategy itself is on: a reversed trade is the opposite of its signal. */
+const signalOf = (p) => (p.rev ? other(p.side) : p.side);
 
 /** What is wrong with the settings, in words, or null. */
 export function problemOf(c) {
@@ -138,14 +142,14 @@ export class BotEngine {
         p.worst = long ? Math.min(p.worst ?? p.price, b.low) : Math.max(p.worst ?? p.price, b.high);
       }
       p.checked = (due + f) * 1000;
-      p.exits = next.exits;
+      p.exits = p.rev ? [] : next.exits; // the strategy's own stops are on the other side of a reversed trade
     }
     const price = this.prices.get(symbol), entries = next.orders.filter((o) => o.type === 'entry'), closes = next.orders.filter((o) => o.type === 'close');
     for (const p of mine()) {
       const said = closes.find((o) => o.id == null || o.id === p.id);
       if (said) await this.close(p, price, said.reason && said.reason !== 'Close' ? said.reason : 'Signal');
-      else if (entries.some((o) => o.dir !== p.side)) await this.close(p, price, 'Reverse');
-      else if (!next.lots.some((l) => l.id === p.id && l.side === p.side) && !entries.some((o) => o.id === p.id)) await this.close(p, price, 'Strategy is out');
+      else if (entries.some((o) => o.dir !== signalOf(p))) await this.close(p, price, 'Reverse');
+      else if (!next.lots.some((l) => l.id === p.id && l.side === signalOf(p)) && !entries.some((o) => o.id === p.id)) await this.close(p, price, 'Strategy is out');
     }
     const late = this.now() / 1000 - (due + f) > f * LATE;
     for (const o of entries) {
@@ -160,6 +164,9 @@ export class BotEngine {
     return { signals: entries.map((o) => o.dir), side: next.lots.at(-1)?.side ?? null, since: next.lots.at(-1)?.time ?? null };
   }
 
+  /** A signal strongly against Bitcoin's trend, by the filter chosen. */
+  against(side, facts) { return !!facts && this.c.btc !== 'off' && (side === 'long' ? facts.btc : -facts.btc) < -BTC_FILTER[this.c.btc]; }
+
   /** Opens at once, or, with the order "month", waits until every coin is read. The queue is kept with the state: closing the app doesn't lose it. */
   async enter(x) {
     if (this.c.order !== 'month') { await this.open(x.symbol, x.id, x.side, x.price, x.exits, x.share, x.facts, x.joined); return; }
@@ -170,7 +177,7 @@ export class BotEngine {
   async openQueue() {
     const s = this.state, q = s.queue, late = this.frame * LATE;
     if (!q?.length || (this.waiting().length && this.now() - q[0].at < Math.min(600, late / 2) * 1000)) return;
-    const at = new Map(this.coins.map((c, i) => [c, i])), place = (x) => placeOf(x.side, x.facts?.ch30d), order = [...q].sort((a, b) => place(a) - place(b) || (at.get(a.symbol) ?? 1e9) - (at.get(b.symbol) ?? 1e9));
+    const at = new Map(this.coins.map((c, i) => [c, i])), place = (x) => (this.against(x.side, x.facts) ? 1 : placeOf(x.side, x.facts?.ch30d)), order = [...q].sort((a, b) => place(a) - place(b) || (at.get(a.symbol) ?? 1e9) - (at.get(b.symbol) ?? 1e9));
     for (const x of order) {
       const mine = s.positions.filter((p) => p.symbol === x.symbol);
       if (mine.some((p) => p.id === x.id)) { s.queue = s.queue.filter((y) => y !== x); continue; }
@@ -190,8 +197,10 @@ export class BotEngine {
   async open(symbol, id, side, price, exits, share = 1, facts = null, joined = false) {
     const s = this.state, c = this.c, coins = new Set(s.positions.map((p) => p.symbol)), name = `${symbol}: ${side} signal`;
     const skip = (why, code) => this.say(`${name} skipped, ${why}`, 'warn', { symbol, side, price, skipped: code, facts });
+    const against = this.against(side, facts), rev = against && c.btc === 'reverse', trend = against ? `${facts.btc > 0 ? '+' : ''}${facts.btc.toFixed(1)}%` : '';
+    if (rev) { side = other(side); exits = []; }
     if (side === 'short' && !c.shorts) { this.note(`${name} skipped, shorts are off`, 'warn', { symbol, side, price, skipped: 'shorts off', facts }); return; }
-    if (facts && c.btc !== 'off' && (side === 'long' ? facts.btc : -facts.btc) < -BTC_FILTER[c.btc]) { skip(`against Bitcoin's trend (${facts.btc > 0 ? '+' : ''}${facts.btc.toFixed(1)}%)`, 'bitcoin'); return; }
+    if (against && !rev) { skip(`against Bitcoin's trend (${trend})`, 'bitcoin'); return; }
     if (s.halted) { skip('the total loss limit was reached', 'total limit'); return; }
     if (this.newDay().stopped) { skip('today\'s loss limit was reached', 'day limit'); return; }
     if (!coins.has(symbol) && coins.size >= c.max) { skip(`${c.max} positions are open already`, 'max open'); return; }
@@ -201,9 +210,9 @@ export class BotEngine {
     let r;
     try { r = await this.broker.open({ key, symbol, side, notional: Math.min(notional, room), price, leverage: c.leverage, safety: c.safety, have: s.positions.filter((p) => p.symbol === symbol).reduce((a, p) => a + (p.side === 'long' ? p.qty : -p.qty), 0) }); } catch (e) { this.say(`${name} not filled: ${e.message}`, 'bad', { symbol, side, price, skipped: 'error', facts }); return; }
     s.balance -= r.fee;
-    const t = this.now(), p = { key, symbol, id, side, qty: r.qty, price: r.price, fee: r.fee, t, checked: t, best: r.price, worst: r.price, last: price, signal: price, by: c.strategy, tf: c.tf, lev: c.leverage, facts, exits, ...(r.stop ? { stop: r.stop, ok: t } : {}) };
+    const t = this.now(), p = { key, symbol, id, side, qty: r.qty, price: r.price, fee: r.fee, t, checked: t, best: r.price, worst: r.price, last: price, signal: price, by: c.strategy, tf: c.tf, lev: c.leverage, facts, exits, ...(rev ? { rev } : {}), ...(r.stop ? { stop: r.stop, ok: t } : {}) };
     s.positions.push(p);
-    this.say(`${joined ? 'Joined' : 'Opened'} ${side} ${symbol} at ${Number(r.price.toPrecision(6))}`, 'open', { symbol, side, price: r.price, usdt: r.price * r.qty, equity: this.equity, joined, facts });
+    this.say(`${joined ? 'Joined' : 'Opened'} ${side} ${symbol} at ${Number(r.price.toPrecision(6))}${rev ? `, reversed: the ${other(side)} signal is against Bitcoin's trend (${trend})` : ''}`, 'open', { symbol, side, price: r.price, usdt: r.price * r.qty, equity: this.equity, joined, facts, ...(rev ? { rev } : {}) });
     this.onEvent({ kind: 'open', p, joined });
   }
 
@@ -231,7 +240,7 @@ export class BotEngine {
     s.balance += gross - r.fee;
     s.positions.splice(s.positions.indexOf(p), 1);
     s.left[p.symbol] = this.now();
-    const tr = { symbol: p.symbol, side: p.side, qty: p.qty, in: p.price, out: r.price, t0: p.t, t1: this.now(), pnl, pct: (pnl / (p.price * p.qty)) * 100, fees: p.fee + r.fee, why: reason, by: p.by, tf: p.tf, lev: p.lev, signal: p.signal, ...(p.fund ? { fund: p.fund } : {}), facts: p.facts ?? null,
+    const tr = { symbol: p.symbol, side: p.side, qty: p.qty, in: p.price, out: r.price, t0: p.t, t1: this.now(), pnl, pct: (pnl / (p.price * p.qty)) * 100, ...(p.rev ? { rev: true } : {}), fees: p.fee + r.fee, why: reason, by: p.by, tf: p.tf, lev: p.lev, signal: p.signal, ...(p.fund ? { fund: p.fund } : {}), facts: p.facts ?? null,
       up: this.move(p, long ? Math.max(p.best, price) : Math.min(p.best, price)), down: this.move(p, long ? Math.min(p.worst ?? p.price, price) : Math.max(p.worst ?? p.price, price)) }; // the furthest it was in profit and in loss, %
     s.trades.push(tr);
     if (s.trades.length > MAX_TRADES) s.trades.shift();

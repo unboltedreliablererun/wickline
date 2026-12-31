@@ -36,6 +36,7 @@ body.bot-alone { display: flex; } body.bot-alone > :is(.topbar, .toolbar, .watch
 @container (max-width: 1080px) { .bot-panel .ed-title { display: none; } } @container (max-width: 940px) { .bot-panel .ed-bar { flex-wrap: wrap; height: auto; padding-block: 5px; row-gap: 5px; overflow: visible; } }
 @container (max-width: 820px) { .bt-body.live { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr) 14px minmax(0, var(--log-h, 45%)); } .bt-split { cursor: row-resize; } .bt-split::before { inset: 5px 0; } .bt-split::after { width: 36px; height: 4px; } }
 .bt-pulse { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 16px; color: var(--muted); font-size: 12.5px; } .bt-pulse b { color: var(--text-strong); font-weight: 600; } .bt-pulse .bad { color: var(--down); font-weight: 600; } .bt-tag.on::before { content: ""; display: inline-block; width: 7px; height: 7px; margin-right: 6px; border-radius: 50%; background: currentColor; animation: bt-beat 1.6s infinite; } @keyframes bt-beat { 50% { opacity: .25; } } @media (prefers-reduced-motion: reduce) { .bt-tag.on::before { animation: none; } }
+.bt-body.live.nolog { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); } .nolog > :is(.bt-split, .bt-side) { display: none; } .bt-sort { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; color: var(--muted); font-size: 12px; } .bt-sort > span { margin-right: 4px; } .bt-sort button { padding: 4px 9px; border-radius: 6px; color: var(--muted); font-size: 12px; font-weight: 600; } .bt-sort button:hover { color: var(--text-strong); } .bt-sort button[aria-pressed="true"] { background: var(--panel-2); color: var(--text-strong); } .bt-sort .bt-showlog { margin-left: auto; border: 1px solid var(--border); color: var(--text); } .bt-lhead button { width: 24px; height: 24px; border-radius: 6px; color: var(--muted); font-size: 16px; line-height: 1; } .bt-lhead button:hover { background: var(--panel-2); color: var(--text-strong); }
 .bt-prog { height: 4px; border-radius: 2px; background: var(--panel-2); overflow: hidden; } .bt-prog i { display: block; height: 100%; background: var(--up); }
 .bt-cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(285px, 100%), 1fr)); gap: 10px; } .bt-pos { padding: 10px 12px; border: 1px solid var(--border); border-radius: 10px; cursor: pointer; } .bt-pos:hover, .bt-pos:focus-visible { border-color: var(--muted); } .bt-pos.shown { border-color: var(--accent); }
 .bt-ptop { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; margin-bottom: 8px; font-size: 13px; } .bt-ptop b { color: var(--text-strong); } .bt-ptop i { display: grid; place-items: center; width: 17px; height: 17px; border-radius: 4px; background: #B73535; color: #fff; font: 700 11px/1 system-ui, sans-serif; } .bt-ptop i.long { background: #1B7F5C; } .bt-ptop span { padding: 1px 6px; border-radius: 4px; background: var(--panel-2); font-size: 11px; } .bt-ptop button { margin-left: auto; padding: 2px 9px; border: 1px solid var(--border); border-radius: 6px; color: var(--text); font-size: 12px; } .bt-ptop button:hover { color: var(--text-strong); border-color: var(--muted); }
@@ -387,6 +388,9 @@ class Bot {
   }
 }
 
+/** The orders of open and closed trades. */
+const SORTS = { newest: 'Newest', oldest: 'Oldest', best: 'Highest gain', worst: 'Largest loss' };
+
 export class BotPage {
   /** watchlist(): the shown list's symbols; onPick(symbol): opens a chart; view(): the active chart; alone(on): hides everything else. */
   constructor({ watchlist, onPick, toast, view = () => null, alone = () => {} }) {
@@ -415,13 +419,14 @@ export class BotPage {
     el.hidden = true;
     el.setAttribute('aria-label', 'Trading bot');
     el.innerHTML = `<div class="ed-resize" title="Drag to resize"></div><div class="ed-bar"><span class="ed-title">Trading bot</span><div data-bt="tabs"></div><div data-bt="views"></div><span class="spacer"></span><div class="bt-zoom" role="group" aria-label="Text size of this panel"><button type="button" data-zoom="-10" title="Smaller" aria-label="Smaller">−</button><button type="button" data-zoom="0" title="Back to 100%"></button><button type="button" data-zoom="10" title="Larger" aria-label="Larger">+</button></div><div data-bt="acts" style="display:flex;gap:8px"></div><button type="button" class="tb-btn icon bt-alone" aria-label="Show only the bot"></button><button type="button" class="tb-btn icon close" title="Close: the bot goes on" aria-label="Close">×</button></div>
-      <div class="bt-body live" data-part="live"><div class="bt-main" data-bt="live"></div><div class="bt-split" role="separator" tabindex="0" aria-label="Size of the live log" title="Drag to resize. Double-click: as it was"></div><div class="bt-side"><div class="bt-lhead"><b>Live log</b><label><input type="checkbox" data-o="scans"> Every coin checked</label></div><div class="bt-log" role="log" tabindex="0"></div></div></div>
+      <div class="bt-body live" data-part="live"><div class="bt-main" data-bt="live"></div><div class="bt-split" role="separator" tabindex="0" aria-label="Size of the live log" title="Drag to resize. Double-click: as it was"></div><div class="bt-side"><div class="bt-lhead"><b>Live log</b><label><input type="checkbox" data-o="scans"> Every coin checked</label><button type="button" data-log="0" title="Hide the live log" aria-label="Hide the live log">×</button></div><div class="bt-log" role="log" tabindex="0"></div></div></div>
       <div class="bt-body" data-part="page" hidden><div class="bt-page" data-bt="page"></div></div>`;
     $('#screener').after(el);
     this.log = $('.bt-log', el);
     $('[data-o="scans"]', el).checked = this.opts.scans;
     this.setHeight(this.opts.height);
     this.setZoom(this.opts.zoom);
+    this.setLog(this.opts.log !== false);
     this.setAlone(!!this.opts.alone, false);
     this.splitter($('.bt-split', el));
     $('.ed-resize', el).addEventListener('pointerdown', (e) => {
@@ -445,6 +450,24 @@ export class BotPage {
   setHeight(h) {
     this.opts.height = Math.round(Math.max(220, Math.min(innerHeight * 0.85, h)));
     this.el.style.height = `${this.opts.height}px`;
+  }
+
+  /** The live log beside the positions, or its room for them. It goes on being written while it is hidden. */
+  setLog(on) {
+    this.opts.log = on;
+    this.el.querySelector('[data-part="live"]').classList.toggle('nolog', !on);
+  }
+
+  /** The buttons that order a list, here the open or the closed trades. */
+  sortHtml(key, more = '') {
+    const now = SORTS[this.opts[key]] ? this.opts[key] : 'newest';
+    return `<div class="bt-sort" role="group" aria-label="Order of the trades"><span>Sort</span>${Object.entries(SORTS).map(([k, name]) => `<button type="button" data-sort="${k}" data-list="${key}" aria-pressed="${k === now}">${name}</button>`).join('')}${more}</div>`;
+  }
+
+  /** A sorted copy. at(x): its time; gain(x): what it made, %. */
+  sorted(list, key, at, gain) {
+    const by = { newest: (x, y) => at(y) - at(x), oldest: (x, y) => at(x) - at(y), best: (x, y) => gain(y) - gain(x), worst: (x, y) => gain(x) - gain(y) };
+    return [...list].sort(by[this.opts[key]] || by.newest);
   }
 
   /** Only the bot in the window: the charts and lists are hidden and rest, which saves work. The app remembers it. */
@@ -559,7 +582,13 @@ export class BotPage {
     return `<div class="bt-pulse"><span class="bt-tag${b.on ? ' on' : ''}">${b.on ? 'Running' : 'Off'}</span>${b.live ? '<span class="bt-real">Real money</span>' : ''}<b>${esc(status)}</b>${bits.join('')}<span>${esc((chosen?.label || '').replace(/^Strategy: /, ''))} · ${c.tf.toUpperCase()}</span></div>
       ${left ? `<div class="bt-prog" role="progressbar" aria-label="Charts read" aria-valuenow="${total - left}" aria-valuemax="${total}"><i style="width:${((total - left) / total) * 100}%"></i></div>` : ''}${this.errorHtml()}${b.atBinance ? this.accountHtml() : ''}
       <div class="bt-tiles">${tile('Balance (USDT)', formatNumber(eq, 2))}${tile('Profit / loss', `${signed(all)} (${signed((all / paid) * 100)}%)`, cls(all))}${held && s.trades.length + s.positions.length ? tile('Same money in Bitcoin', `${signed(held.value - paid)} (${signed(held.pct)}%)`, cls(held.pct)) : ''}${tile('Open now', `${s.positions.length} of ${c.max}`)}${tile('Trades closed', st.trades)}${tile('Winners', st.winRate == null ? '—' : `${fixed(st.winRate, 0)}%`)}${b.atBinance && s.funding ? tile('Funding', signed(s.funding), cls(s.funding)) : ''}${up == null ? '' : tile('Time running', `${fixed(up * 100, 0)}%`)}${s.started ? '<button type="button" class="bt-link" data-do="funds">Add funds</button>' : ''}</div>
-      ${s.positions.length ? `<div class="bt-cards">${[...s.positions].sort((x, y) => y.t - x.t).map((p) => this.card(p)).join('')}</div>` : `<p class="bt-note">${b.on ? 'No open positions. A position appears here as soon as the bot opens one.' : 'Press Start and the bot looks for trades by itself. Its strategy and coins are under Settings.'}</p>`}`;
+      ${this.sortBar()}${s.positions.length ? `<div class="bt-cards">${this.sorted(s.positions, 'sortOpen', (p) => p.t, (p) => b.engine.profit(p) / (p.qty * p.price / (p.lev || 1))).map((p) => this.card(p)).join('')}</div>` : `<p class="bt-note">${b.on ? 'No open positions. A position appears here as soon as the bot opens one.' : 'Press Start and the bot looks for trades by itself. Its strategy and coins are under Settings.'}</p>`}`;
+  }
+
+  /** Above the open positions: their order, and the way back to a hidden log. */
+  sortBar() {
+    const show = this.opts.log === false ? '<button type="button" class="bt-showlog" data-log="1">Show live log</button>' : '';
+    return this.bot.state.positions.length > 1 ? this.sortHtml('sortOpen', show) : show ? `<div class="bt-sort">${show}</div>` : '';
   }
 
   /** An open position as Binance's app shows it; a click opens its chart. */
@@ -709,9 +738,9 @@ export class BotPage {
 
   tradesHtml() {
     const s = this.bot.state, st = statsOf(s, this.bot.engine.equity), tile = (l, v, k = '') => `<div><span>${l}</span><b class="${k}">${v}</b></div>`, sym = (x) => `<button type="button" class="sym" data-sym="${esc(x)}" title="Open the chart">${esc(x.replace(/USDT$/, ''))}</button>`;
-    const done = s.trades.slice(-100).reverse().map((t) => `<tr><td>${sym(t.symbol)}</td><td>${t.side === 'long' ? 'Long' : 'Short'}</td><td>${px(t.in)}</td><td>${px(t.out)}</td><td class="${cls(t.pnl)}">${signed(t.pnl)} (${signed(t.pct)}%)</td><td>${esc(t.why)}</td><td>${when(t.t1)}</td></tr>`).join('');
+    const done = this.sorted(s.trades, 'sortClosed', (t) => t.t1, (t) => t.pct).slice(0, 100).map((t) => `<tr><td>${sym(t.symbol)}</td><td>${t.side === 'long' ? 'Long' : 'Short'}</td><td>${px(t.in)}</td><td>${px(t.out)}</td><td class="${cls(t.pnl)}">${signed(t.pnl)} (${signed(t.pct)}%)</td><td>${esc(t.why)}</td><td>${when(t.t1)}</td></tr>`).join('');
     return `${st.trades ? `<div class="bt-tiles">${tile('Closed trades', st.trades)}${tile('Winners', `${fixed(st.winRate, 0)}%`)}${tile('Profit of closed trades', signed(st.net), cls(st.net))}${tile('Profit factor', st.factor == null ? '—' : fixed(st.factor, 2))}${tile('Best / worst', `${signed(st.best, 1)}% / ${signed(st.worst, 1)}%`)}${tile('Largest drop', `${fixed(st.drawdown, 1)}%`)}</div>` : ''}${this.lineHtml(this.bot.engine.equity)}
-      ${done ? `<div class="bt-scroll"><table><tr><th>Coin</th><th>Side</th><th>In</th><th>Out</th><th>Profit / loss</th><th>Why</th><th>Closed</th></tr>${done}</table></div>` : '<p class="bt-note">No closed trades yet.</p>'}
+      ${s.trades.length > 1 ? this.sortHtml('sortClosed') : ''}${done ? `<div class="bt-scroll"><table><tr><th>Coin</th><th>Side</th><th>In</th><th>Out</th><th>Profit / loss</th><th>Why</th><th>Closed</th></tr>${done}</table></div>` : '<p class="bt-note">No closed trades yet.</p>'}
       ${s.trades.length || s.log.length ? `<div style="display:flex;flex-wrap:wrap;align-items:center;gap:8px"><button type="button" class="btn-primary" data-do="review"${this.making ? ' disabled' : ''}>${this.making ? 'Collecting…' : 'Download review file'}</button>${s.trades.length ? '<button type="button" class="btn-ghost" data-do="csv">Download trades (CSV)</button>' : ''}${this.bot.on ? '' : '<button type="button" class="btn-ghost" data-do="reset">Start over</button>'}</div><p class="bt-note">The review file holds the settings, every trade and signal, also the skipped ones, the balance, and the strategy's code and candles. No keys or account details.</p>` : ''}`;
   }
 
@@ -742,6 +771,8 @@ export class BotPage {
 
   async onClick(e) {
     if (e.target.closest('.close')) { this.close(); return; }
+    const sort = e.target.closest('[data-sort]')?.dataset, log = e.target.closest('[data-log]')?.dataset.log;
+    if (sort || log) { if (sort) this.opts[sort.list] = sort.sort; else this.setLog(log === '1'); store.set('botView', this.opts); this.paint(true); return; }
     if (e.target.closest('.bt-alone')) { this.unhelp(); this.setAlone(!this.opts.alone); return; }
     const zoom = e.target.closest('[data-zoom]')?.dataset.zoom;
     if (zoom) { this.unhelp(); this.setZoom(+zoom ? this.opts.zoom + Number(zoom) : 100); store.set('botView', this.opts); return; }

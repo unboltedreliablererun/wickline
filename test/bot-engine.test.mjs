@@ -99,6 +99,28 @@ assert.equal(cleanConfig({ order: 'x', floor: -5 }).floor, 0);
   await read(e);
   assert.equal(held(e), 'BC'); // not bought again
 }
+{ // against Bitcoin: skipped, or reversed; a reversed trade ends with the strategy's own, and has none of its stops
+  let next = { orders: [{ type: 'entry', id: 'Long', dir: 'long' }], lots: [], exits: [{ stop: 95 }] };
+  const weak = { btc: -12, ch30d: 30 }, start = (c) => { const e = make({ order: 'list', max: 9, coins: ['A'], ...c }); e.run = async () => ({ equity: [100], next }); e.bitcoin = async () => -12; return e; };
+  const skip = start({ btc: 'strong' }), e = start({ btc: 'reverse' }), long = start({ btc: 'reverse', shorts: false });
+  assert.ok(skip.against('long', weak) && !skip.against('short', weak) && !make().against('long', weak));
+  for (const x of [skip, e, long]) await x.check('AUSDT');
+  assert.equal(held(skip), '');
+  assert.equal(held(long), ''); // a reversed short needs shorts, too
+  const [p] = e.state.positions;
+  assert.deepEqual([p.side, p.rev, p.exits], ['short', true, []]);
+  assert.equal(levelsOf(p, 25).stop, p.price * 1.25);
+  const later = async (n) => { next = n; T += F * 1000; await e.check('AUSDT'); };
+  await later({ orders: [], lots: [{ id: 'Long', side: 'long', time: 0 }], exits: [{ stop: 95 }] });
+  assert.equal(e.state.positions[0], p); // the strategy is still in: it stays
+  assert.deepEqual(p.exits, []);
+  await later({ orders: [], lots: [], exits: [] });
+  assert.equal(held(e), '');
+  assert.deepEqual([e.state.trades[0].rev, e.state.trades[0].side], [true, 'short']);
+  await later({ orders: [{ type: 'entry', id: 'Long', dir: 'long' }], lots: [], exits: [] });
+  await later({ orders: [{ type: 'entry', id: 'Short', dir: 'short' }], lots: [], exits: [] }); // the strategy turns: its short is with Bitcoin
+  assert.deepEqual(e.state.positions.map((x) => [x.side, x.id, !!x.rev]), [['short', 'Short', false]]);
+}
 { // added money is no profit, no drop, and makes the next trade larger
   const e = make({ order: 'list' });
   e.state.points.push([T - 1000, 1000]);
@@ -113,5 +135,5 @@ assert.equal(cleanConfig({ order: 'x', floor: -5 }).floor, 0);
   T += 1000;
   assert.ok(Math.abs(statsOf(e.state, 1400).drawdown - 10) < 1e-9);
 }
-for (const key of Object.keys(GUIDE)) for (const c of [{}, { strategy: 'script:x', tf: '1h', source: 'list' }, { source: 'gainers', size: 7, floor: 350, target: 30, order: 'month', shorts: false }, { source: 'all', btc: 'any', strategy: 'Golden Cross' }]) assert.doesNotMatch(guideFor(key, cleanConfig(c), 500) + plan(cleanConfig(c), 500), /undefined|NaN|null|\[object/, key);
+for (const key of Object.keys(GUIDE)) for (const c of [{}, { strategy: 'script:x', tf: '1h', source: 'list' }, { source: 'gainers', size: 7, floor: 350, target: 30, order: 'month', shorts: false }, { btc: 'reverse' }, { source: 'all', btc: 'any', strategy: 'Golden Cross' }]) assert.doesNotMatch(guideFor(key, cleanConfig(c), 500) + plan(cleanConfig(c), 500), /undefined|NaN|null|\[object/, key);
 console.log('bot engine: all ok');

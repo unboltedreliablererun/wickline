@@ -193,6 +193,31 @@ assert.equal(cut(99.991, 0.01, true), '100.00');
   assert.match(s.e.state.log[0].text, /smallest order/);
   await assert.rejects(start({ balance: 9000 }), /5000 USDT free/);
 }
+// the fill's price comes late, or never: the position still gets its stop, and is never undone for it
+for (const late of [2, 99]) {
+  const w = await start();
+  w.x.late = late;
+  await w.signal(BUY);
+  w.x.late = 0;
+  near(w.e.state.positions[0].price, 100, 1e-9);
+  near(w.x.stops[0].triggerPrice, 75, 1e-9);
+  w.x.late = late;
+  await w.signal(OUT);
+  assert.ok(Number.isFinite(w.e.state.balance) && !w.x.stops.length);
+}
+// price steps too coarse for a stop: nothing is bought
+{
+  const x = new Exchange(), a = new DemoAccount({ file: path.join(dir, 'steps.json'), crypt, fetchFn: x.fetch, now: () => clock.now, wait: async () => {} });
+  await a.connect({ key: KEY, secret: SECRET });
+  for (const price of [0.012, 0.05]) {
+    x.price.BUSDT = price;
+    await assert.rejects(a.open({ symbol: 'BUSDT', side: 'long', usdt: 9, price, leverage: 1, stop: 25, have: 0, id: 'steps1' }), /smallest order|too coarse/);
+    await assert.rejects(a.open({ symbol: 'BUSDT', side: 'long', usdt: 21, price: price, leverage: 1, stop: 25, have: 0, id: 'steps2' }), /smallest order|too coarse/);
+  }
+  x.price.BUSDT = 0.03;
+  await assert.rejects(a.open({ symbol: 'BUSDT', side: 'long', usdt: 25, price: 0.03, leverage: 1, stop: 25, have: 0, id: 'steps3' }), /too coarse/);
+  assert.equal(x.orders.length, 0);
+}
 // funding of the bot's own coins
 {
   const w = await start();

@@ -8,7 +8,7 @@ export const clock = { now: 0 };
 
 /** Binance's futures, as far as the bot uses them. */
 export class Exchange {
-  constructor(hosts = [HOST]) { Object.assign(this, { hosts, rights: { enableReading: true, enableFutures: true, ipRestrict: true }, price: { AUSDT: 100, BUSDT: 2 }, pos: {}, orders: [], algo: [], trades: [], income: [], wallet: 5000, dual: true, calls: [], lose: null, refuse: {}, id: 1 }); }
+  constructor(hosts = [HOST]) { Object.assign(this, { hosts, rights: { enableReading: true, enableFutures: true, ipRestrict: true }, price: { AUSDT: 100, BUSDT: 2 }, pos: {}, orders: [], algo: [], trades: [], income: [], wallet: 5000, dual: true, calls: [], lose: null, refuse: {}, late: 0, id: 1 }); }
   fill(symbol, side, qty, orderId) {
     const s = side === 'BUY' ? 1 : -1, p = this.pos[symbol] || { q: 0, e: 0 }, px = this.price[symbol], fee = px * qty * 0.0005;
     if (p.q * s >= 0) p.e = (p.e * Math.abs(p.q) + px * qty) / (Math.abs(p.q) + qty); else this.wallet += (px - p.e) * qty * Math.sign(p.q);
@@ -55,10 +55,10 @@ export class Exchange {
         if (q.reduceOnly) { if (!p || Math.sign(p) === (q.side === 'BUY' ? 1 : -1)) return no(-2022); qty = Math.min(qty, Math.abs(p)); }
         const o = { orderId: this.id++, clientOrderId: q.newClientOrderId, symbol: q.symbol, status: 'FILLED', executedQty: String(qty), avgPrice: String(this.price[q.symbol]) };
         this.orders.push(o); this.fill(q.symbol, q.side, qty, o.orderId);
-        return send(o);
+        return send(this.late ? { ...o, avgPrice: '0.00', cumQuote: '0' } : o);
       }
-      case 'GET /fapi/v1/order': { const o = this.orders.find((x) => x.clientOrderId === q.origClientOrderId); return o ? send(o) : no(-2013); }
-      case 'GET /fapi/v1/userTrades': return send(this.trades.filter((x) => x.symbol === q.symbol && (!q.orderId || String(x.orderId) === q.orderId) && (!q.startTime || (x.time >= q.startTime && x.time <= q.endTime))));
+      case 'GET /fapi/v1/order': { const o = this.orders.find((x) => x.clientOrderId === q.origClientOrderId); if (o && this.late && --this.late) return send({ ...o, avgPrice: '0.00', cumQuote: '0' }); return o ? send(o) : no(-2013); }
+      case 'GET /fapi/v1/userTrades': return send(this.late ? [] : this.trades.filter((x) => x.symbol === q.symbol && (!q.orderId || String(x.orderId) === q.orderId) && (!q.startTime || (x.time >= q.startTime && x.time <= q.endTime))));
       case 'GET /fapi/v1/income': return send(this.income.filter((x) => x.time >= q.startTime));
       case 'POST /fapi/v1/algoOrder': {
         assert.equal(q.reduceOnly, 'true');

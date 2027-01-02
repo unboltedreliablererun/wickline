@@ -1590,6 +1590,7 @@ if (!POPOUT) full = new FullScreen({ charts: chartsEl, side: $('#watchlist'), cl
 
 // Options: the option chain of the active chart's symbol; a contract opens its own chart there.
 const optionsPanel = new OptionsPanel({
+  tell: POPOUT ? null : (title, text, symbol) => { toast(text, 12000); chime(); popUp(title, text, () => pickSymbol(symbol.endsWith('-USD') ? `BINANCE:${symbol.replace('-USD', 'USDT')}` : `YAHOO:${symbol}`), `plan-${symbol}`); },
   onPick: pickSymbol,
   getActiveSymbol: () => activeView?.state.symbol,
 });

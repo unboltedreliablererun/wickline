@@ -1,10 +1,11 @@
 // The sums behind "My plans" in the Options panel (option-plans.js): what an option costs, where it breaks even, how often
 // the stock moved that much before, and the signs to wait for. No browser-only imports: node runs this in the unit test.
 //
-// A plan: { id, symbol (Yahoo's: NVDA, BTC-USD), type 'C' | 'P', strike, expiry 'YYYY-MM-DD', premium (per share or coin),
+// A plan: { id, symbol (Yahoo's: NVDA, BTC-USD), kind (option-kinds.js), type 'C' | 'P', basis (what a share cost, 0: the price now), strike, expiry 'YYYY-MM-DD', premium (per share or coin),
 // count, money, low, versus, bought, alert, gain, loss, note, iv, told, report (the report day it was told about) }.
 
 import { isDate, toSymbol, unixOf } from './event-moves.js';
+import { basisOf, evenOf, gainOf, isSold, kindOf, KINDS, limitsOf, moneyIn, rules } from './option-kinds.js';
 
 const DAY = 86400, YEAR = 365 * DAY, RATE = 0.04; // the rate the Options panel's Greeks use
 export const isCoin = (symbol) => /-USD$/.test(symbol);
@@ -21,10 +22,11 @@ export function cleanPlan(p) {
   if (!p || typeof p !== 'object') return null;
   const symbol = toSymbol(typeof p.symbol === 'string' ? p.symbol.slice(0, 40) : ''), strike = num(p.strike, 0, 1e9, 0), premium = num(p.premium, 0, 1e9, 0);
   if (typeof p.id !== 'string' || !p.id || p.id.length > 64 || !symbol || !(strike > 0) || !(premium > 0) || !isDate(p.expiry)) return null;
+  const kind = kindOf(p), { type, shares } = KINDS[kind];
   return {
-    id: p.id, symbol, type: p.type === 'P' ? 'P' : 'C', strike, expiry: p.expiry, premium, count: num(p.count, 0.01, 1e6, 1), money: num(p.money, 0, 1e12, 0), low: num(p.low, 0, 1e9, 0),
+    id: p.id, symbol, kind, type, basis: shares ? num(p.basis, 0, 1e9, 0) : 0, strike, expiry: p.expiry, premium, count: num(p.count, 0.01, 1e6, 1), money: num(p.money, 0, 1e12, 0), low: num(p.low, 0, 1e9, 0),
     versus: toSymbol(typeof p.versus === 'string' ? p.versus.slice(0, 40) : '') || versusFor(symbol), bought: p.bought === true, alert: p.alert === true,
-    gain: num(p.gain, 0, 10000, 100), loss: num(p.loss, 0, 100, 50), note: typeof p.note === 'string' ? p.note.slice(0, 1000) : '', iv: num(p.iv, 0.01, 5, null), told: typeof p.told === 'string' ? p.told.slice(0, 40) : '', report: isDate(p.report) ? p.report : '',
+    gain: num(p.gain, 0, isSold(p) ? 100 : 10000, isSold(p) ? 50 : 100), loss: num(p.loss, 0, isSold(p) ? 1000 : 100, isSold(p) ? 100 : 50), note: typeof p.note === 'string' ? p.note.slice(0, 1000) : '', iv: num(p.iv, 0.01, 5, null), told: typeof p.told === 'string' ? p.told.slice(0, 40) : '', report: isDate(p.report) ? p.report : '',
   };
 }
 export function cleanPlans(v) {
@@ -56,33 +58,37 @@ export function volatilityOf({ type, strike, price, days, premium }) {
 
 export const daysTo = (expiry, now = Date.now() / 1000) => Math.max(0, Math.ceil((unixOf(expiry) + 21 * 3600 - now) / DAY));
 
-/** { cost, share (% of the money), even, need (% from the price now), days, iv, chance (% that the market's own pricing gives to ending past break-even) }. */
+/**
+ * { cost (the money in it), share (% of all the money), even, need (% from the price now), days, iv, chance (% that the market's own
+ * pricing gives to ending with a profit), past (% to ending past the strike), most and least (what it can make, null: no limit, and lose),
+ * income (% of the stock's price or the cash set aside, for a sold option) }.
+ */
 export function sums(p, price, now = Date.now() / 1000) {
-  const days = daysTo(p.expiry, now), even = p.type === 'C' ? p.strike + p.premium : p.strike - p.premium, cost = p.premium * sizeOf(p.symbol) * p.count;
+  const days = daysTo(p.expiry, now), basis = basisOf(p, price) || 0, n = sizeOf(p.symbol) * p.count, even = evenOf(p, p.premium, basis), cost = moneyIn(p, p.premium, basis) * n, { most, least } = limitsOf(p, p.premium, basis), sold = isSold(p);
   const iv = price > 0 ? p.iv ?? volatilityOf({ type: p.type, strike: p.strike, price, days, premium: p.premium }) : null;
-  let chance = null;
-  if (iv > 0 && days > 0 && even > 0) { const T = days / 365, d2 = (Math.log(price / even) + (RATE - iv * iv / 2) * T) / (iv * Math.sqrt(T)); chance = cdf(p.type === 'C' ? d2 : -d2) * 100; }
-  return { cost, share: p.money > 0 ? (cost / p.money) * 100 : null, even, need: price > 0 ? (even / price - 1) * 100 : null, days, iv, chance };
+  const above = (x) => { const T = days / 365; return iv > 0 && days > 0 ? (x > 0 ? cdf((Math.log(price / x) + (RATE - iv * iv / 2) * T) / (iv * Math.sqrt(T))) * 100 : 100) : null; }; // chance of ending over x
+  const over = above(even), strike = above(p.strike), chance = over == null ? null : kindOf(p) === 'put' ? (even > 0 ? 100 - over : 0) : kindOf(p) === 'covered' && most <= 0 ? 0 : over, past = strike == null ? null : p.type === 'C' ? strike : 100 - strike;
+  return { cost, share: p.money > 0 ? (cost / p.money) * 100 : null, even, need: price > 0 ? (even / price - 1) * 100 : null, days, iv, chance, past, most: most == null ? null : most * n, least: least * n, income: sold ? (p.premium / (rules(p).shares ? price : p.strike)) * 100 : null };
 }
 
-/** What the option is worth with the price at `at` and `left` days to go: { value (per share or coin), total, gain (in $), pct }. */
+/** With the price at `at` and `left` days to go: { value (of the option, per share or coin), total (the money in it with its gain), gain (in $), pct }. A plan with shares needs its basis. */
 export function resultAt(p, at, left, iv) {
-  const value = valueAt({ type: p.type, strike: p.strike, price: at, days: left, iv }), n = sizeOf(p.symbol) * p.count;
-  return { value, total: value * n, gain: (value - p.premium) * n, pct: (value / p.premium - 1) * 100 };
+  const value = valueAt({ type: p.type, strike: p.strike, price: at, days: left, iv }), n = sizeOf(p.symbol) * p.count, money = moneyIn(p, p.premium, p.basis), gain = gainOf(p, p.premium, p.basis, value, at);
+  return { value, total: (money + gain) * n, gain: gain * n, pct: (gain / money) * 100 };
 }
 
-/** The price at which the option is worth what it cost, with `left` days to go; null when no price does it. */
+/** The price at which it has made nothing yet, with `left` days to go; null when no price does it. */
 export function evenAt(p, left, iv) {
-  const worth = (x) => valueAt({ type: p.type, strike: p.strike, price: x, days: left, iv }), call = p.type === 'C';
+  const made = (x) => gainOf(p, p.premium, p.basis, valueAt({ type: p.type, strike: p.strike, price: x, days: left, iv }), x), rising = kindOf(p) !== 'put';
   let lo = p.strike / 1000, hi = p.strike * 20;
-  if (call ? worth(hi) < p.premium : worth(lo) < p.premium) return null;
-  for (let i = 0; i < 60; i++) { const m = (lo + hi) / 2; if (worth(m) > p.premium === call) hi = m; else lo = m; }
+  if (made(rising ? hi : lo) < 0) return null;
+  for (let i = 0; i < 60; i++) { const m = (lo + hi) / 2; if (made(m) > 0 === rising) hi = m; else lo = m; }
   return (lo + hi) / 2;
 }
 
 /** The prices the chart shows: [lowest, highest], with room around the price now, the strike and break-even. */
 export function priceRange(p, price) {
-  const even = p.type === 'C' ? p.strike + p.premium : Math.max(0, p.strike - p.premium), lo = Math.min(price * 0.6, p.strike * 0.85, even * 0.85), hi = Math.max(price * 1.6, p.strike * 1.15, even * 1.25);
+  const even = Math.max(0, evenOf(p, p.premium, basisOf(p, price) || 0)), lo = Math.min(price * 0.6, p.strike * 0.85, even * 0.85), hi = Math.max(price * 1.6, p.strike * 1.15, even * 1.25);
   return [Math.max(0.0001, lo), hi];
 }
 
@@ -114,10 +120,13 @@ const mean = (c, n) => (c.length < n ? null : c.slice(-n).reduce((a, b) => a + b
 export const lowOf = (closes) => (closes.length ? Math.min(...closes.slice(-60).map((x) => x.c)) : null);
 
 /**
- * The signs for a call, each { id, label, ok (null: not known), say }. closes: [{ d, c }], oldest first.
- * (A put has none: they are about a fall that ends. What the industry does is not a sign: option-context.js.)
+ * The signs to wait for, each { id, label, ok (null: not known), say }. closes: [{ d, c }], oldest first.
+ * For an option to sell they are what to check first; more: { report: whether one comes before the expiry, dear: dearness().level }.
+ * (A bought put has none: they are about a fall that ends. What the industry does is not a sign: option-context.js.)
  */
-export function signs(p, closes) {
+export function signs(p, closes, more = {}) {
+  if (isSold(p)) return checks(p, closes.at(-1)?.c, more);
+  if (kindOf(p) !== 'call') return [];
   const c = closes.map((x) => x.c), last = c.at(-1), m50 = mean(c, 50), f = (x) => (x >= 1000 ? x.toFixed(0) : x.toFixed(2));
   let jump = null;
   for (let i = c.length - 1; i >= Math.max(1, c.length - 41) && !jump; i--) {
@@ -135,17 +144,36 @@ export function signs(p, closes) {
   ];
 }
 
-/** What a plan's alert has to say now: { key, text } or null. key: what was told, so it is said once. value: the option's price now, when bought. */
-export function alertOf(p, list, value = null) {
+/** The same for an option to sell: a covered call or a cash-secured put. */
+function checks(p, price, { report = null, dear = null }) {
+  const f = (x) => `$${x.toFixed(2)}`, days = daysTo(p.expiry), call = p.type === 'C', basis = basisOf(p, price), need = p.strike * sizeOf(p.symbol) * p.count, room = price > 0 ? (p.strike / price - 1) * 100 : null;
+  return [
+    call ? { id: 'keep', label: 'A profit even if your shares are sold', ok: basis > 0 ? p.strike + p.premium > basis : null, say: basis > 0 ? `${f(p.strike + p.premium)} with the premium, they cost ${f(basis)}` : '' }
+      : { id: 'money', label: 'You have the cash for the shares', ok: p.money > 0 ? need <= p.money : null, say: p.money > 0 ? `$${need.toFixed(0)} of your $${p.money.toFixed(0)}` : 'Enter your money' },
+    { id: 'room', label: call ? 'Strike above the price now' : 'Strike below the price now', ok: room == null ? null : call ? room > 0 : room < 0, say: room == null ? '' : `${Math.abs(room).toFixed(0)}% ${room >= 0 ? 'above' : 'below'}` },
+    { id: 'time', label: 'Expires within 60 days', ok: days > 0 && days <= 60, say: `${days} days. Time works for a seller, and fastest near the end` },
+    { id: 'report', label: 'No earnings report before it expires', ok: report == null ? null : !report, say: report == null ? 'The date isn\'t known' : report ? 'The price can jump past your strike' : '' },
+    { id: 'dear', label: 'You are paid enough', ok: dear == null ? null : dear !== 'cheap', say: dear == null ? 'Not known yet' : { dear: 'More than the stock\'s real moves ask for', normal: 'About what its real moves ask for', cheap: 'Less than its real moves ask for' }[dear] },
+  ];
+}
+
+/** What a plan's alert has to say now: { key, text } or null. key: what was told, so it is said once. value: the option's price now, when it is held; price: the stock's. */
+export function alertOf(p, list, value = null, price = null) {
   if (!p.alert) return null;
   const name = `${p.symbol.replace(/-USD$/, '')} ${p.strike} ${p.type === 'C' ? 'call' : 'put'} ${p.expiry}`;
   if (p.bought) {
     if (!(value > 0)) return null;
     const r = (value / p.premium - 1) * 100;
+    if (isSold(p)) {
+      if (p.gain > 0 && -r >= p.gain) return { key: 'gain', text: `${name}: you can buy it back and keep ${(-r).toFixed(0)}% of the premium, past your ${p.gain}%.` };
+      if (p.loss > 0 && r >= p.loss) return { key: 'loss', text: `${name} now costs ${r.toFixed(0)}% more to buy back than you were paid, past your ${p.loss}%.` };
+      if (price > 0 && (p.type === 'C' ? price > p.strike : price < p.strike)) return { key: 'strike', text: `${name}: the stock is past your strike. ${p.type === 'C' ? 'Your shares will be sold at it' : 'You will have to buy the shares at it'} if it stays there.` };
+      return { key: '', text: '' };
+    }
     if (p.gain > 0 && r >= p.gain) return { key: 'gain', text: `${name} is up ${r.toFixed(0)}%, past your ${p.gain}%.` };
     if (p.loss > 0 && r <= -p.loss) return { key: 'loss', text: `${name} is down ${Math.abs(r).toFixed(0)}%, past your ${p.loss}%.` };
     return { key: '', text: '' };
   }
-  const ok = p.type === 'C' && list.length && list.every((x) => x.ok);
+  const ok = list.length && list.every((x) => x.ok);
   return ok ? { key: 'signs', text: `All ${list.length} signs of your ${name} plan are there. Check the option's price again before you decide.` } : { key: '', text: '' };
 }

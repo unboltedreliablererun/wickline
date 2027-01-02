@@ -2,7 +2,7 @@
 // the stock moved that much before, and the signs to wait for. No browser-only imports: node runs this in the unit test.
 //
 // A plan: { id, symbol (Yahoo's: NVDA, BTC-USD), type 'C' | 'P', strike, expiry 'YYYY-MM-DD', premium (per share or coin),
-// count, money, low, versus, bought, alert, gain, loss, note, iv, told }.
+// count, money, low, versus, bought, alert, gain, loss, note, iv, told, report (the report day it was told about) }.
 
 import { isDate, toSymbol, unixOf } from './event-moves.js';
 
@@ -24,7 +24,7 @@ export function cleanPlan(p) {
   return {
     id: p.id, symbol, type: p.type === 'P' ? 'P' : 'C', strike, expiry: p.expiry, premium, count: num(p.count, 0.01, 1e6, 1), money: num(p.money, 0, 1e12, 0), low: num(p.low, 0, 1e9, 0),
     versus: toSymbol(typeof p.versus === 'string' ? p.versus.slice(0, 40) : '') || versusFor(symbol), bought: p.bought === true, alert: p.alert === true,
-    gain: num(p.gain, 0, 10000, 100), loss: num(p.loss, 0, 100, 50), note: typeof p.note === 'string' ? p.note.slice(0, 1000) : '', iv: num(p.iv, 0.01, 5, null), told: typeof p.told === 'string' ? p.told.slice(0, 40) : '',
+    gain: num(p.gain, 0, 10000, 100), loss: num(p.loss, 0, 100, 50), note: typeof p.note === 'string' ? p.note.slice(0, 1000) : '', iv: num(p.iv, 0.01, 5, null), told: typeof p.told === 'string' ? p.told.slice(0, 40) : '', report: isDate(p.report) ? p.report : '',
   };
 }
 export function cleanPlans(v) {
@@ -114,11 +114,11 @@ const mean = (c, n) => (c.length < n ? null : c.slice(-n).reduce((a, b) => a + b
 export const lowOf = (closes) => (closes.length ? Math.min(...closes.slice(-60).map((x) => x.c)) : null);
 
 /**
- * The signs for a call, each { id, label, ok (null: not known), say }. closes and versus: [{ d, c }], oldest first.
- * (A put has none: they are about a fall that ends.)
+ * The signs for a call, each { id, label, ok (null: not known), say }. closes: [{ d, c }], oldest first.
+ * (A put has none: they are about a fall that ends. What the industry does is not a sign: option-context.js.)
  */
-export function signs(p, closes, versus) {
-  const c = closes.map((x) => x.c), last = c.at(-1), m50 = mean(c, 50), v = (versus || []).map((x) => x.c), v50 = mean(v, 50), f = (x) => (x >= 1000 ? x.toFixed(0) : x.toFixed(2));
+export function signs(p, closes) {
+  const c = closes.map((x) => x.c), last = c.at(-1), m50 = mean(c, 50), f = (x) => (x >= 1000 ? x.toFixed(0) : x.toFixed(2));
   let jump = null;
   for (let i = c.length - 1; i >= Math.max(1, c.length - 41) && !jump; i--) {
     if ((c[i] / c[i - 1] - 1) * 100 < 8) continue;
@@ -130,7 +130,6 @@ export function signs(p, closes, versus) {
   return [
     { id: 'low', label: 'Holds above its low', ok: p.low > 0 && last ? last > p.low : null, say: p.low > 0 && last ? `${f(last)} against ${f(p.low)}` : '' },
     { id: 'm50', label: 'Above its 50-day average', ok: m50 ? last > m50 : null, say: m50 ? `${f(last)} against ${f(m50)}` : '' },
-    { id: 'versus', label: `${p.versus.replace(/-USD$/, '')} above its 50-day average`, ok: v50 ? v.at(-1) > v50 : null, say: v50 ? `${f(v.at(-1))} against ${f(v50)}` : 'No prices' },
     { id: 'jump', label: 'No jump that still has to hold', ok: c.length ? !jump || jump.held : null, say: jump ? (jump.held ? `Held above ${f(jump.at)} for 5 days` : `Waiting for 5 closes at or above ${f(jump.at)}`) : 'No jump of 8% in 40 sessions' },
     { id: 'cost', label: 'Costs 10% of the money or less', ok: s.share == null ? null : s.share <= 10, say: s.share == null ? 'Enter your money' : `${s.share.toFixed(0)}%` },
   ];

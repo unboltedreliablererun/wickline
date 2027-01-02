@@ -7,6 +7,9 @@ import { BotEngine, BOT_DEFAULTS, COST, FRAMES, ORDERS, SOURCES, addedTo, btcFor
 import { DemoBroker, appHas, askApp } from './bot-demo.js';
 import { engine, scriptStore, TEMPLATES } from './scripts.js';
 import { guideFor, plan } from './bot-guide.js';
+import { BotCurve, curveOf, dayKey, daysOf, RANGES } from './bot-curve.js';
+import { againOf, byCoin, openByCoin } from './bot-closed.js';
+import { LOG_VIEWS, levelOf, trimLog, viewOf } from './bot-log.js';
 import { aboveOf, lookAt, moodOf } from './bot-market.js';
 import { binanceGet, futuresExchangeInfo, QuoteStream } from './datafeed.js';
 import { EXCHANGES } from './crypto-screener.js';
@@ -19,7 +22,7 @@ import { downloadFile } from './csv.js';
 import { $, esc, store, fixed, formatNumber, smartDecimals } from './util.js';
 import { locale } from './i18n.js';
 
-const STEP_MS = 4000, GAP_MS = 250, BARS = 1000, WARM_UP = 450, REVIEW_COINS = 150, FEED = 400, STILL_MS = 300000; // WARM_UP: candles before the test's start that go into the review file
+const STEP_MS = 4000, GAP_MS = 250, BARS = 1000, WARM_UP = 450, REVIEW_COINS = 150, FEED = 400, KEEP = 300, STILL_MS = 300000; // WARM_UP: candles before the test's start that go into the review file
 const ICON = '<svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><g fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="4.5" y="8" width="15" height="11" rx="2.5"/><path d="M12 8V4.5M2.5 12.5v3M21.5 12.5v3M9 16h6"/></g><circle cx="9.2" cy="12.4" r="1.3" fill="currentColor"/><circle cx="14.8" cy="12.4" r="1.3" fill="currentColor"/><circle cx="12" cy="3.8" r="1.3" fill="currentColor"/></svg>';
 const nameOf = (code) => /^\s*strategy\(\s*(['"])(.*?)\1/m.exec(code)?.[2] || '';
 const cls = (v) => (v > 0 ? 'up' : v < 0 ? 'down' : '');
@@ -51,7 +54,11 @@ body.bot-alone { display: flex; } body.bot-alone > :is(.topbar, .toolbar, .watch
 .bt-body h4 { margin: 4px 0 6px; font-size: 13px; color: var(--text-strong); } .bt-scroll { overflow-x: auto; } .bt-body table { width: 100%; border-collapse: collapse; font-size: 12.5px; } .bt-body th { padding: 4px 8px; text-align: right; color: var(--muted); font-weight: 500; white-space: nowrap; } .bt-body td { padding: 6px 8px; text-align: right; border-top: 1px solid var(--border); white-space: nowrap; } .bt-body th:first-child, .bt-body td:first-child { text-align: left; padding-left: 0; }
 .bt-body td button.sym { color: var(--text-strong); font-weight: 600; } .bt-body td button.sym:hover { text-decoration: underline; }
 .bt-body .up { color: var(--up); } .bt-body .down { color: var(--down); }
-.bt-line { width: 100%; height: 90px; display: block; } .bt-lhead { display: flex; align-items: center; gap: 8px; padding: 7px 10px; border-bottom: 1px solid var(--border); font-size: 13px; } .bt-lhead b { color: var(--text-strong); } .bt-lhead label { display: flex; align-items: center; gap: 6px; margin-left: auto; color: var(--muted); font-size: 12px; } .bt-log { flex: 1; min-height: 0; overflow-y: auto; padding: 2px 10px 8px; font-size: 12px; color: var(--text); } .bt-log div { padding: 4px 0; border-bottom: 1px solid var(--border); overflow-wrap: anywhere; } .bt-log time { margin-right: 8px; color: var(--muted); } .bt-log .scan, .bt-log .still { color: var(--muted); } .bt-log .open, .bt-log .good, .bt-log .bad, .bt-log .warn { color: var(--text-strong); } .bt-log .good { box-shadow: -10px 0 0 -7px var(--up); } .bt-log .bad { box-shadow: -10px 0 0 -7px var(--down); } .bt-log .open { box-shadow: -10px 0 0 -7px #4FA3F7; } .bt-log button { display: inline; height: auto; min-width: 0; padding: 0; color: inherit; font-size: inherit; font-weight: 600; text-decoration: underline; text-decoration-color: var(--border); text-underline-offset: 2px; } .bt-log button:hover { text-decoration-color: currentColor; }
+.bt-curve { min-width: 0; } .bc-top { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: 6px 16px; margin-bottom: 4px; } .bc-read { flex: 1 1 320px; min-height: 42px; color: var(--muted); font-size: 12.5px; } .bc-read > div { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 16px; } .bc-read b { color: var(--text-strong); font-weight: 600; } .bc-read .big { font-size: 15px; } .bc-read b.up { color: var(--up); } .bc-read b.down { color: var(--down); }
+.bc-plot { position: relative; height: 230px; outline: none; cursor: crosshair; touch-action: pan-y; } .bc-plot:focus-visible { box-shadow: 0 0 0 2px var(--accent); border-radius: 4px; } .bc-plot svg { display: block; width: 100%; height: 100%; } .bc-plot text { fill: var(--muted); font-size: 11px; } .bc-plot path { fill: none; } .bc-plot .grid { stroke: var(--border); } .bc-plot .zero { stroke: var(--muted); stroke-dasharray: 4 4; } .bc-plot .line { stroke-width: 2; stroke-linejoin: round; } .bc-plot .gap { stroke: var(--muted); stroke-dasharray: 2 4; } .bc-plot .line.up { stroke: var(--up); } .bc-plot .line.down { stroke: var(--down); } .bc-plot .fill.up { fill: color-mix(in srgb, var(--up) 16%, transparent); } .bc-plot .fill.down { fill: color-mix(in srgb, var(--down) 16%, transparent); } .bc-plot :is(rect, circle).up { fill: var(--up); } .bc-plot :is(rect, circle).down { fill: var(--down); } .bc-plot circle { stroke: var(--panel); stroke-width: 1.5; } .bc-plot rect { fill: var(--muted); } .bc-plot rect.on { stroke: var(--text-strong); stroke-width: 1.5; }
+.bc-over { position: absolute; inset: 0; pointer-events: none; } .bc-over i { position: absolute; } .bc-over .cx { top: 0; bottom: 18px; width: 1px; background: var(--muted); } .bc-over .dot { width: 10px; height: 10px; margin: -5px 0 0 -5px; border: 2px solid var(--panel); border-radius: 50%; background: var(--text-strong); } .bc-over .dot.up { background: var(--up); } .bc-over .dot.down { background: var(--down); }
+.bt-again b { color: var(--text-strong); } .bt-again b.up { color: var(--up); } .bt-again b.down { color: var(--down); } .bt-pick { display: flex; flex-wrap: wrap; gap: 4px; margin-left: auto; } .bt-sort .bt-pick button { border: 1px solid var(--border); } .bt-chip { display: inline-block; padding: 2px 8px; border-radius: 99px; background: var(--panel-2); font-weight: 600; } .bt-body .bt-chip.up { background: color-mix(in srgb, var(--up) 14%, transparent); } .bt-body .bt-chip.down { background: color-mix(in srgb, var(--down) 14%, transparent); } .bt-body .bt-now { padding-left: 18px; } .bt-now.muted { color: var(--muted); }
+.bt-lhead { display: flex; align-items: center; gap: 8px; padding: 7px 10px; border-bottom: 1px solid var(--border); font-size: 13px; } .bt-lhead b { color: var(--text-strong); } .bt-lhead .select { margin-left: auto; height: 26px; font-size: 12px; } .bt-log { flex: 1; min-height: 0; overflow-y: auto; padding: 2px 10px 8px; font-size: 12px; color: var(--text); } .bt-log div { padding: 4px 0; border-bottom: 1px solid var(--border); overflow-wrap: anywhere; } .bt-log time { margin-right: 8px; color: var(--muted); } .bt-log .scan, .bt-log .still { color: var(--muted); } .bt-log .crit { font-weight: 600; } .bt-log .crit time::after { content: 'Critical'; margin-left: 8px; padding: 1px 6px; border-radius: 9px; color: var(--down); background: color-mix(in srgb, var(--down) 14%, transparent); font-size: 11px; } .bt-log .open, .bt-log .good, .bt-log .bad, .bt-log .warn { color: var(--text-strong); } .bt-log .good { box-shadow: -10px 0 0 -7px var(--up); } .bt-log .bad { box-shadow: -10px 0 0 -7px var(--down); } .bt-log .open { box-shadow: -10px 0 0 -7px #4FA3F7; } .bt-log button { display: inline; height: auto; min-width: 0; padding: 0; color: inherit; font-size: inherit; font-weight: 600; text-decoration: underline; text-decoration-color: var(--border); text-underline-offset: 2px; } .bt-log button:hover { text-decoration-color: currentColor; }
 .bt-tabs { display: flex; gap: 4px; padding: 3px; border-radius: 9px; background: var(--panel-2); width: max-content; max-width: 100%; } .bt-tabs button { padding: 6px 14px; border-radius: 7px; color: var(--muted); font-weight: 600; font-size: 13px; } .bt-tabs button[aria-selected="true"] { background: var(--panel); color: var(--text-strong); } .bt-tabs i { display: inline-block; width: 7px; height: 7px; margin-left: 7px; border-radius: 50%; background: var(--up); }
 .bt-real { padding: 2px 9px; border-radius: 99px; background: #B73535; color: #fff; font-weight: 700; font-size: 11.5px; }
 .bt-fld { position: relative; } .bt-fld label > span { padding-right: 22px; } .bt-q { display: inline-grid; place-items: center; width: 17px; height: 17px; min-width: 0; padding: 0; border: 1px solid var(--border); border-radius: 50%; color: var(--muted); font: 600 11px/1 var(--font); } .bt-fld > .bt-q { position: absolute; top: -1px; right: 0; } .bt-q:hover, .bt-q[aria-expanded="true"] { color: var(--text-strong); border-color: var(--muted); } .bt-q::after { content: ""; position: absolute; inset: -6px; } .bt-chk { display: flex; align-items: center; gap: 8px; } .bt-chk .bt-q { position: relative; }
@@ -75,7 +82,7 @@ function patch(el, html) {
       if (n.nodeType !== 1) { if (n.nodeValue !== m.nodeValue) n.nodeValue = m.nodeValue; return; }
       for (const { name } of [...n.attributes]) if (!m.hasAttribute(name)) n.removeAttribute(name);
       for (const { name, value } of m.attributes) if (n.getAttribute(name) !== value) n.setAttribute(name, value);
-      same(n, m);
+      if (!n.hasAttribute('data-keep')) same(n, m); // the page draws in that one itself
     });
   };
   same(el, next.content);
@@ -106,7 +113,7 @@ class Bot {
     // The live log: what is also in the saved log, and every coin read. Only the first is kept when the app closes.
     this.above = new Map();
     this.looks = [];
-    this.feed = this.state.log.slice(0, 100).reverse().map((l) => ({ ...l, n: ++this.fed }));
+    this.feed = this.state.log.slice().reverse().map((l) => ({ ...l, n: ++this.fed }));
     addEventListener('pagehide', () => { if (this.on) this.save(true); }); // the last seconds count for a trailing stop
   }
 
@@ -126,7 +133,7 @@ class Bot {
   /** A line of the live log. */
   tell(text, kind, symbol) {
     this.feed.push({ t: Date.now(), text, kind, symbol, n: ++this.fed });
-    if (this.feed.length > FEED) this.feed.splice(0, this.feed.length - FEED);
+    trimLog(this.feed, { important: KEEP, other: FEED });
     this.soon();
   }
 
@@ -421,11 +428,12 @@ export class BotPage {
     el.hidden = true;
     el.setAttribute('aria-label', 'Trading bot');
     el.innerHTML = `<div class="ed-resize" title="Drag to resize"></div><div class="ed-bar"><span class="ed-title">Trading bot</span><div data-bt="tabs"></div><div data-bt="views"></div><span class="spacer"></span><div class="bt-zoom" role="group" aria-label="Text size of this panel"><button type="button" data-zoom="-10" title="Smaller" aria-label="Smaller">−</button><button type="button" data-zoom="0" title="Back to 100%"></button><button type="button" data-zoom="10" title="Larger" aria-label="Larger">+</button></div><div data-bt="acts" style="display:flex;gap:8px"></div><button type="button" class="tb-btn icon bt-alone" aria-label="Show only the bot"></button><button type="button" class="tb-btn icon close" title="Close: the bot goes on" aria-label="Close">×</button></div>
-      <div class="bt-body live" data-part="live"><div class="bt-main" data-bt="live"></div><div class="bt-split" role="separator" tabindex="0" aria-label="Size of the live log" title="Drag to resize. Double-click: as it was"></div><div class="bt-side"><div class="bt-lhead"><b>Live log</b><label><input type="checkbox" data-o="scans"> Every coin checked</label><button type="button" data-log="0" title="Hide the live log" aria-label="Hide the live log">×</button></div><div class="bt-log" role="log" tabindex="0"></div></div></div>
+      <div class="bt-body live" data-part="live"><div class="bt-main" data-bt="live"></div><div class="bt-split" role="separator" tabindex="0" aria-label="Size of the live log" title="Drag to resize. Double-click: as it was"></div><div class="bt-side"><div class="bt-lhead"><b>Live log</b><select class="select" data-show aria-label="What the live log shows" title="What to show. Hidden lines are still written">${Object.entries(LOG_VIEWS).map(([k, v]) => `<option value="${k}" title="${v.tip}">${v.label}</option>`).join('')}</select><button type="button" data-log="0" title="Hide the live log" aria-label="Hide the live log">×</button></div><div class="bt-log" role="log" tabindex="0"></div></div></div>
       <div class="bt-body" data-part="page" hidden><div class="bt-page" data-bt="page"></div></div>`;
     $('#screener').after(el);
     this.log = $('.bt-log', el);
-    $('[data-o="scans"]', el).checked = this.opts.scans;
+    this.curve = new BotCurve({ onDay: (d) => { this.dayOnly = d; this.paint(true); }, onRange: (k) => { this.opts.curve = k; store.set('botView', this.opts); this.paint(true); } });
+    $('[data-show]', el).value = viewOf(this.opts);
     this.setHeight(this.opts.height);
     this.setZoom(this.opts.zoom);
     this.setLog(this.opts.log !== false);
@@ -551,24 +559,24 @@ export class BotPage {
     if (this.tip && !live) this.unhelp();
     this.el.querySelector('[data-part="live"]').hidden = tab !== 'live';
     this.el.querySelector('[data-part="page"]').hidden = tab === 'live';
-    if (tab === 'live') { const p = part('live'); if (keyless) { if (!live) { p.last = null; p.innerHTML = this.keyHtml(); } } else patch(p, this.liveHtml()); this.paintLog(); } else if (tab === 'trades') patch(part('page'), this.tradesHtml());
+    if (tab === 'live') { const p = part('live'); if (keyless) { if (!live) { p.last = null; p.innerHTML = this.keyHtml(); } } else patch(p, this.liveHtml()); this.paintLog(); } else if (tab === 'trades') { patch(part('page'), this.tradesHtml()); this.drawCurve(); }
     else if (!live) { const p = part('page'); p.last = null; p.innerHTML = `<div class="bt-pulse"><span class="bt-tag${b.on ? ' on' : ''}">${b.on ? 'Running' : 'Off'}</span><span>${esc(b.mode.about)}</span></div>${this.errorHtml()}${b.atBinance ? this.accountHtml(true) : ''}<div>${this.formHtml()}</div>`; }
   }
 
   /** The log grows at the top; lines that are there stay, so that they can be read, selected and clicked. */
   paintLog() {
-    const b = this.bot, el = this.log, key = `${b.mode.id}${this.opts.scans}`;
+    const b = this.bot, el = this.log, view = LOG_VIEWS[viewOf(this.opts)], key = `${b.mode.id} ${viewOf(this.opts)}`;
     if (el.key !== key || el.n > b.fed) { el.key = key; el.n = 0; el.replaceChildren(); }
-    const fresh = b.feed.filter((l) => l.n > el.n && (this.opts.scans || l.kind !== 'scan'));
+    const fresh = b.feed.filter((l) => l.n > el.n && view.show(l));
     el.n = b.fed;
-    if (!fresh.length) { if (!el.childElementCount) el.innerHTML = '<p class="bt-note" style="padding:8px 0">Nothing yet. Every coin the bot reads and every trade appears here.</p>'; return; }
+    if (!fresh.length) { if (!el.childElementCount) el.innerHTML = `<p class="bt-note" style="padding:8px 0">${view.none}</p>`; return; }
     el.querySelector('p')?.remove();
     const today = new Date().toDateString(), line = (l) => {
       const at = new Date(l.t), sym = l.symbol || /\b[A-Z0-9]+USDT\b/.exec(l.text)?.[0], text = esc(l.text);
-      return `<div class="${esc(l.kind || '')}"><time>${at.toDateString() === today ? at.toLocaleTimeString(locale, { hour: '2-digit', minute: '2-digit', second: '2-digit' }) : when(l.t)}</time>${sym ? text.replace(esc(sym), `<button type="button" data-sym="${esc(sym)}" title="Open the chart">${esc(sym.replace(/USDT$/, ''))}</button>`) : text}</div>`;
+      return `<div class="${esc(l.kind || '')}${levelOf(l) === 4 ? ' crit' : ''}"><time>${at.toDateString() === today ? at.toLocaleTimeString(locale, { hour: '2-digit', minute: '2-digit', second: '2-digit' }) : when(l.t)}</time>${sym ? text.replace(esc(sym), `<button type="button" data-sym="${esc(sym)}" title="Open the chart">${esc(sym.replace(/USDT$/, ''))}</button>`) : text}</div>`;
     };
     el.insertAdjacentHTML('afterbegin', fresh.reverse().map(line).join(''));
-    while (el.childElementCount > FEED) el.lastElementChild.remove();
+    while (el.childElementCount > FEED + KEEP) el.lastElementChild.remove();
   }
 
   errorHtml() { const b = this.bot; return b.error ? `<p class="bt-note bad" role="alert">${esc(b.error)}</p>` : b.trouble && b.on ? `<p class="bt-note">Trying again soon: ${esc(b.trouble)}</p>` : ''; }
@@ -657,11 +665,14 @@ export class BotPage {
     try { this.keys[id] = await askApp(id, 'connect', keys); } catch (e) { this.keyError = e.message; } finally { this.joining = false; this.paint(); }
   }
 
-  lineHtml(eq) {
-    const st = this.bot.state, pts = [...st.points.map(([t, v]) => v - addedTo(st, t)), eq - addedTo(st)]; // added money is no profit
-    if (pts.length < 8) return '';
-    const start = this.bot.state.config.balance, lo = Math.min(...pts, start), hi = Math.max(...pts, start), y = (v) => 86 - ((v - lo) / (hi - lo || 1)) * 80, x = (i) => (i / (pts.length - 1)) * 1000;
-    return `<svg class="bt-line" viewBox="0 0 1000 90" preserveAspectRatio="none" role="img" aria-label="Balance from ${formatNumber(start, 2)} to ${formatNumber(eq, 2)}"><path d="M0 ${y(start)}H1000" stroke="var(--muted)" stroke-dasharray="4 5" vector-effect="non-scaling-stroke" opacity=".6"/><path d="M${pts.map((v, i) => `${x(i).toFixed(1)} ${y(v).toFixed(1)}`).join('L')}" fill="none" stroke="#4FA3F7" stroke-width="2" vector-effect="non-scaling-stroke"/></svg>`;
+  /** The chart's place in the page; drawCurve() fills it. It takes a few points to show anything. */
+  curveHtml() { return this.bot.state.points.length >= 4 ? '<div class="bt-curve" data-keep></div>' : ''; }
+
+  drawCurve() {
+    const s = this.bot.state, el = this.el.querySelector('.bt-curve');
+    if (!el) { this.curve.show(null); return; }
+    const curve = curveOf(s, this.bot.engine.equity);
+    this.curve.show(el, { curve, days: daysOf(curve, s.trades), trades: s.trades, range: Object.hasOwn(RANGES, this.opts.curve ?? '') ? this.opts.curve : 'all', day: this.dayOnly });
   }
 
   formHtml() {
@@ -740,9 +751,19 @@ export class BotPage {
 
   tradesHtml() {
     const s = this.bot.state, st = statsOf(s, this.bot.engine.equity), tile = (l, v, k = '') => `<div><span>${l}</span><b class="${k}">${v}</b></div>`, sym = (x) => `<button type="button" class="sym" data-sym="${esc(x)}" title="Open the chart">${esc(x.replace(/USDT$/, ''))}</button>`;
-    const done = this.sorted(s.trades, 'sortClosed', (t) => t.t1, (t) => t.pct).slice(0, 100).map((t) => `<tr><td>${sym(t.symbol)}</td><td>${t.side === 'long' ? 'Long' : 'Short'}${t.rev ? ' (reversed)' : ''}</td><td>${px(t.in)}</td><td>${px(t.out)}</td><td class="${cls(t.pnl)}">${signed(t.pnl)} (${signed(t.pct)}%)</td><td>${esc(t.why)}</td><td>${when(t.t1)}</td></tr>`).join('');
-    return `${st.trades ? `<div class="bt-tiles">${tile('Closed trades', st.trades)}${tile('Winners', `${fixed(st.winRate, 0)}%`)}${tile('Profit of closed trades', signed(st.net), cls(st.net))}${tile('Profit factor', st.factor == null ? '—' : fixed(st.factor, 2))}${tile('Best / worst', `${signed(st.best, 1)}% / ${signed(st.worst, 1)}%`)}${tile('Largest drop', `${fixed(st.drawdown, 1)}%`)}</div>` : ''}${this.lineHtml(this.bot.engine.equity)}
-      ${s.trades.length > 1 ? this.sortHtml('sortClosed') : ''}${done ? `<div class="bt-scroll"><table><tr><th>Coin</th><th>Side</th><th>In</th><th>Out</th><th>Profit / loss</th><th>Why</th><th>Closed</th></tr>${done}</table></div>` : '<p class="bt-note">No closed trades yet.</p>'}
+    const open = openByCoin(s.positions, (p) => this.bot.engine.profit(p)), again = againOf(s.trades, open), coins = this.opts.byCoin === true, watched = this.bot.on || this.bot.atBinance;
+    if (this.dayOnly && !s.trades.some((t) => dayKey(t.t1) === this.dayOnly) && !s.points.some(([t]) => dayKey(t) === this.dayOnly)) this.dayOnly = null; // the other bot's day
+    const list = s.trades.filter((t) => (!this.dayOnly || dayKey(t.t1) === this.dayOnly) && (!this.openOnly || open.has(t.symbol))), money = (v, p) => `${signed(v)} (${signed(p)}%)`, most = 100;
+    const nowCell = (x) => { const o = open.get(x); return o ? `<td class="bt-now">${o.list.map((q) => `<span class="bt-chip ${cls(q.pnl)}" title="Open for ${span(Date.now() - q.t)}, since ${when(q.t)}${watched ? '' : '. The bot is off: this is the last price it saw'}">${q.side === 'long' ? 'Long' : 'Short'} ${money(q.pnl, q.pct)}</span>`).join(' ')}</td>` : '<td class="bt-now muted">—</td>'; };
+    const rows = coins
+      ? this.sorted(byCoin(list), 'sortClosed', (c) => c.last, (c) => c.pnl).slice(0, most).map((c) => `<tr><td>${sym(c.symbol)}</td><td>${c.n}</td><td>${fixed((c.won / c.n) * 100, 0)}%</td><td class="${cls(c.pnl)}">${signed(c.pnl)}</td><td class="${cls(c.pct)}">${signed(c.pct)}%</td><td>${when(c.last)}</td>${nowCell(c.symbol)}</tr>`)
+      : this.sorted(list, 'sortClosed', (t) => t.t1, (t) => t.pct).slice(0, most).map((t) => `<tr><td>${sym(t.symbol)}</td><td>${t.side === 'long' ? 'Long' : 'Short'}${t.rev ? ' (reversed)' : ''}</td><td>${px(t.in)}</td><td>${px(t.out)}</td><td class="${cls(t.pnl)}">${money(t.pnl, t.pct)}</td><td>${esc(t.why)}</td><td>${span(t.t1 - t.t0)}</td><td>${when(t.t1)}</td>${nowCell(t.symbol)}</tr>`);
+    const head = coins ? ['Coin', 'Trades', 'Winners', 'Total (USDT)', 'Average', 'Last closed', 'Open now'] : ['Coin', 'Side', 'In', 'Out', 'Profit / loss', 'Why', 'Held', 'Closed', 'Open now'], total = coins ? new Set(list.map((t) => t.symbol)).size : list.length;
+    const dayText = this.dayOnly && new Date(`${this.dayOnly}T12:00:00`).toLocaleDateString(locale, { day: 'numeric', month: 'long' });
+    const press = (key, on, text, tip) => `<button type="button" data-closed="${key}" aria-pressed="${on}" title="${tip}">${text}</button>`;
+    return `${st.trades ? `<div class="bt-tiles">${tile('Closed trades', st.trades)}${tile('Winners', `${fixed(st.winRate, 0)}%`)}${tile('Profit of closed trades', signed(st.net), cls(st.net))}${tile('Profit factor', st.factor == null ? '—' : fixed(st.factor, 2))}${tile('Best / worst', `${signed(st.best, 1)}% / ${signed(st.worst, 1)}%`)}${tile('Largest drop', `${fixed(st.drawdown, 1)}%`)}</div>` : ''}${this.curveHtml()}
+      ${again ? `<p class="bt-note bt-again"><b>${again.n} of these coins ${again.n === 1 ? 'is' : 'are'} open again:</b> ${[again.up ? `<span class="up">${again.up} in profit</span>` : '', again.down ? `<span class="down">${again.down} at a loss</span>` : ''].filter(Boolean).join(', ') || 'unchanged'}, together <b class="${cls(again.pnl)}">${signed(again.pnl)} USDT</b>${watched ? '' : ' at the last prices seen: the bot is off'}.</p>` : ''}
+      ${s.trades.length ? this.sortHtml('sortClosed', `<span class="bt-pick">${press('coin', coins, 'By coin', 'Each coin once, with its trades added up')}${again || this.openOnly ? press('open', !!this.openOnly, 'Open now only', 'Only coins with a position open now') : ''}${this.dayOnly ? press('day', true, `${esc(dayText)} ×`, 'Show all days again') : ''}</span>`) : ''}${rows.length ? `<div class="bt-scroll"><table class="bt-closed"><tr>${head.map((h) => `<th>${h}</th>`).join('')}</tr>${rows.join('')}</table></div>${total > most ? `<p class="bt-note">The first ${most} of ${total}. The CSV file has them all.</p>` : ''}` : `<p class="bt-note">${s.trades.length ? `No closed trades${this.dayOnly ? ` on ${esc(dayText)}` : ''}${this.openOnly ? ' of coins that are open now' : ''}.` : 'No closed trades yet.'}</p>`}
       ${s.trades.length || s.log.length ? `<div style="display:flex;flex-wrap:wrap;align-items:center;gap:8px"><button type="button" class="btn-primary" data-do="review"${this.making ? ' disabled' : ''}>${this.making ? 'Collecting…' : 'Download review file'}</button>${s.trades.length ? '<button type="button" class="btn-ghost" data-do="csv">Download trades (CSV)</button>' : ''}${this.bot.on ? '' : '<button type="button" class="btn-ghost" data-do="reset">Start over</button>'}</div><p class="bt-note">The review file holds the settings, every trade and signal, also the skipped ones, the balance, and the strategy's code and candles. No keys or account details.</p>` : ''}`;
   }
 
@@ -765,7 +786,8 @@ export class BotPage {
 
   onChange(e) {
     const d = e.target.dataset;
-    if (d.o) { this.opts[d.o] = e.target.checked; store.set('botView', this.opts); if (d.o === 'scans') this.paint(true); return; }
+    if (d.o) { this.opts[d.o] = e.target.checked; store.set('botView', this.opts); return; }
+    if (e.target.matches('[data-show]')) { this.opts.show = e.target.value; store.set('botView', this.opts); this.paint(true); return; }
     if (!d.c || this.bot.on) return;
     const v = e.target.type === 'checkbox' ? e.target.checked : d.c === 'coins' ? e.target.value.split(/[\s,;]+/) : e.target.value;
     this.bot.setConfig({ [d.c]: v, ...(d.c === 'strategy' ? { btc: btcFor(v) } : {}) }); // each strategy's own filter
@@ -775,6 +797,8 @@ export class BotPage {
     if (e.target.closest('.close')) { this.close(); return; }
     const sort = e.target.closest('[data-sort]')?.dataset, log = e.target.closest('[data-log]')?.dataset.log;
     if (sort || log) { if (sort) this.opts[sort.list] = sort.sort; else this.setLog(log === '1'); store.set('botView', this.opts); this.paint(true); return; }
+    const closed = e.target.closest('[data-closed]')?.dataset.closed;
+    if (closed) { if (closed === 'coin') { this.opts.byCoin = this.opts.byCoin !== true; store.set('botView', this.opts); } else if (closed === 'open') this.openOnly = !this.openOnly; else this.dayOnly = null; this.paint(true); return; }
     if (e.target.closest('.bt-alone')) { this.unhelp(); this.setAlone(!this.opts.alone); return; }
     const zoom = e.target.closest('[data-zoom]')?.dataset.zoom;
     if (zoom) { this.unhelp(); this.setZoom(+zoom ? this.opts.zoom + Number(zoom) : 100); store.set('botView', this.opts); return; }

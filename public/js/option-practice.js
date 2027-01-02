@@ -4,6 +4,7 @@
 // An account: { start, began (ms), orders, open, closed }. Cash is always worked out from these, never kept.
 //   order:    { id, side 'buy' | 'sell', of (position id, for a sell), ...contract, count, limit, at, gain, loss, alert, note }
 //   position: { id, ...contract, count, paid, at, spot, mark (last known bid), gain, loss, alert, note, told }
+//             and, in all three, seen: what My plans said when it was ordered (option-context.js), for a review
 //   closed:   a position with { got, end (ms), endSpot, how 'sold' | 'expired' }
 // contract: { symbol, type 'C' | 'P', strike, expiry 'YYYY-MM-DD' }; prices are per share.
 
@@ -17,11 +18,16 @@ const MAX = 2000;
 const num = (v, min, max, or) => { const x = v === '' || v == null ? NaN : Number(v); return Number.isFinite(x) ? Math.min(max, Math.max(min, x)) : or; };
 const text = (v, n) => (typeof v === 'string' ? v.slice(0, n) : '');
 
+/** A few short figures and words, or nothing. */
+function seenOf(v) {
+  const l = v && typeof v === 'object' && !Array.isArray(v) ? Object.entries(v).filter(([k, x]) => /^\w{1,20}$/.test(k) && (Number.isFinite(x) || (typeof x === 'string' && x.length <= 80))).slice(0, 20) : [];
+  return l.length ? { seen: Object.fromEntries(l) } : {};
+}
 function contract(x) {
   if (!x || typeof x !== 'object' || typeof x.id !== 'string' || !x.id || x.id.length > 64) return null;
   const symbol = toSymbol(text(x.symbol, 40)), strike = num(x.strike, 0, 1e9, 0), count = Math.floor(num(x.count, 0, 1e6, 0)), at = num(x.at, 0, 1e14, 0);
   if (!symbol || !(strike > 0) || !(count > 0) || !(at > 0) || !isDate(x.expiry)) return null;
-  return { id: x.id, symbol, type: x.type === 'P' ? 'P' : 'C', strike, expiry: x.expiry, count, at, gain: num(x.gain, 0, 10000, 0), loss: num(x.loss, 0, 100, 0), alert: x.alert === true, note: text(x.note, 1000) };
+  return { id: x.id, symbol, type: x.type === 'P' ? 'P' : 'C', strike, expiry: x.expiry, count, at, gain: num(x.gain, 0, 10000, 0), loss: num(x.loss, 0, 100, 0), alert: x.alert === true, note: text(x.note, 1000), ...seenOf(x.seen) };
 }
 function order(x) {
   const c = contract(x), limit = num(x?.limit, 0, 1e9, 0);

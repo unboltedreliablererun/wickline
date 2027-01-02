@@ -20,9 +20,9 @@ const nameOf = (x) => `${labelOf(x.symbol)} ${x.strike} ${x.type === 'C' ? 'call
 const many = (n) => `${n} contract${n === 1 ? '' : 's'}`;
 
 export class OptionPractice {
-  /** quote(contract), price(symbol), closes(symbol), draw(): the plans' own. tell: shows an alert, or null. */
-  constructor({ body, quote, price, closes, draw, tell }) {
-    Object.assign(this, { body, quote, price, closes, draw, tell });
+  /** quote(contract), price(symbol), closes(symbol), draw(): the plans' own. tell: shows an alert, or null. notes(plan): what is known about it now, kept with the trade. */
+  constructor({ body, quote, price, closes, draw, tell, notes }) {
+    Object.assign(this, { body, quote, price, closes, draw, tell, notes });
     this.ticket = null; // the order being written: { side, of, contract…, q, error }
     this.errors = new Map(); // position or order id → why there is no quote
     this.seen = new Map(); // position id → when it was last quoted
@@ -141,7 +141,7 @@ export class OptionPractice {
   async submit() {
     const t = this.ticket, { count, limit } = this.readTicket(), a = this.account, err = this.body.querySelector('.pr-ticket .ev-err');
     if (!t?.q || !a) return;
-    const o = { id: uid(), side: t.side, of: t.of || '', symbol: t.symbol, type: t.type, strike: t.strike, expiry: t.q.expiry, count, limit, at: Date.now(), gain: t.gain, loss: t.loss, alert: t.alert, note: t.note };
+    const o = { id: uid(), side: t.side, of: t.of || '', symbol: t.symbol, type: t.type, strike: t.strike, expiry: t.q.expiry, count, limit, at: Date.now(), gain: t.gain, loss: t.loss, alert: t.alert, note: t.note, ...(t.side === 'buy' && { seen: this.notes?.(t) }) };
     const no = refusal(a, o);
     if (no) { err.textContent = no; return; }
     this.edit((x) => place(x, o));

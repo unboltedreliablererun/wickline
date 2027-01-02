@@ -10,6 +10,7 @@ import { askConfirm } from './confirm-dialog.js';
 import { closesOf, labelOf, toSymbol, unixOf } from './event-moves.js';
 import { PlanChart } from './plan-chart.js';
 import { OptionPractice } from './option-practice-panel.js';
+import { PlanContext, ago, readings, reportOf, reportSoon } from './option-context.js';
 import { alertOf, cleanPlan, cleanPlans, daysTo, isCoin, lowOf, pastMoves, signs, sizeOf, sums, versusFor, volatilityOf } from './option-plan.js';
 
 const KEEP_MS = 15 * 60000, EVERY_MS = 20 * 60000, ORDER_MS = 5 * 60000;
@@ -27,7 +28,8 @@ export class OptionPlans {
     this.form = null;
     this.openId = null;
     this.chart = new PlanChart();
-    this.practice = new OptionPractice({ body, tell, quote: (c) => this.quote(c), price: (s) => this.price(s), closes: (s) => this.prices.get(s)?.closes, draw: () => this.render() });
+    this.practice = new OptionPractice({ body, tell, quote: (c) => this.quote(c), price: (s) => this.price(s), closes: (s) => this.prices.get(s)?.closes, draw: () => this.render(), notes: (p) => this.context.seen(p, this.ivOf(p), isCoin(p.symbol), this.facts(p).list) });
+    this.context = new PlanContext({ price: (s) => this.price(s), closes: (s) => this.prices.get(s)?.closes, draw: () => this.render() });
     body.addEventListener('click', (e) => this.onClick(e));
     body.addEventListener('submit', (e) => { e.preventDefault(); if (e.target.matches('.pl-form')) this.saveForm(e.target); });
     body.addEventListener('change', (e) => { if (e.target.matches('[data-alert]')) this.change(e.target.dataset.alert, { alert: e.target.checked, told: '' }); });
@@ -73,11 +75,13 @@ export class OptionPlans {
   }
 
   async load() {
-    if (this.loading || (await dataMode()) !== 'server') return;
+    if (this.loading) { this.more = true; return; } // a plan opened meanwhile gets its turn
+    if ((await dataMode()) !== 'server' || this.loading) return;
     this.loading = true;
     try {
       for (const s of new Set(this.list.flatMap((p) => [p.symbol, p.versus]))) { await this.price(s); this.render(); }
-      for (const p of this.list.filter((x) => x.bought && daysTo(x.expiry) > 0)) {
+      for (const p of this.list) if (!isCoin(p.symbol) && daysTo(p.expiry) > 0) { await this.context.readFacts(p.symbol); this.render(); }
+      for (const p of this.list.filter((x) => (x.bought || x.id === this.openId) && daysTo(x.expiry) > 0)) {
         if (this.quotes.get(p.id)?.t > Date.now() - KEEP_MS) continue;
         try {
           const q = await this.quote(p);
@@ -85,13 +89,19 @@ export class OptionPlans {
         } catch (e) { this.quotes.set(p.id, { t: Date.now(), error: e.message }); }
         this.render();
       }
+      const open = this.list.find((x) => x.id === this.openId);
+      if (open && this.shown) await this.context.want(open, isCoin(open.symbol));
       await this.practice.update();
     } finally { this.loading = false; }
+    if (this.more) { this.more = false; await this.load(); }
   }
 
+  /** The option's volatility: the chain's now, else what fits the premium typed. */
+  ivOf(p) { return this.quotes.get(p.id)?.iv ?? sums(p, this.prices.get(p.symbol)?.now).iv; }
+
   facts(p) {
-    const own = this.prices.get(p.symbol), versus = this.prices.get(p.versus)?.closes, price = own?.now ?? null;
-    return { own, price, list: own?.closes && p.type === 'C' ? signs(p, own.closes, versus) : [], value: this.quotes.get(p.id)?.mid ?? null };
+    const own = this.prices.get(p.symbol), price = own?.now ?? null;
+    return { own, price, list: own?.closes && p.type === 'C' ? signs(p, own.closes) : [], value: this.quotes.get(p.id)?.mid ?? null };
   }
 
   /** In the background: prices again, and what the alerts have to say, once each time it becomes true. */
@@ -101,6 +111,8 @@ export class OptionPlans {
       await this.load();
       for (const p of this.list.filter((x) => daysTo(x.expiry) > 0)) {
         const { list, value, own } = this.facts(p), say = own?.closes ? alertOf(p, list, value) : null;
+        const soon = reportSoon(p, this.context.factsOf(p.symbol)?.facts);
+        if (soon) { this.tell('Earnings report soon', soon.text, p.symbol); this.change(p.id, { report: soon.day }); }
         if (!say || say.key === p.told) continue;
         if (say.key) this.tell(say.key === 'signs' ? 'Option plan' : 'Your option', say.text, p.symbol);
         this.change(p.id, { told: say.key });
@@ -146,7 +158,7 @@ export class OptionPlans {
     if (!(Number(v.strike) > 0) || !(Number(v.premium) > 0)) return say('Enter the strike and the premium.');
     // The volatility that fits the premium typed, at the price now; a bought one keeps what it had.
     const spot = this.prices.get(v.symbol)?.now, fit = spot && !(v.bought && v.iv) ? volatilityOf({ type: v.type, strike: Number(v.strike), price: spot, days: daysTo(v.expiry), premium: Number(v.premium) }) : null;
-    const p = cleanPlan({ ...v, id: this.form.id || uid(), iv: fit ?? (v.iv || null), told: '' });
+    const p = cleanPlan({ ...v, id: this.form.id || uid(), iv: fit ?? (v.iv || null), told: '', report: old?.report || '' });
     if (!p) return say('Pick the expiry date.');
     if (daysTo(p.expiry) <= 0) return say('That expiry has passed.');
     this.data = old ? this.list.map((x) => (x.id === p.id ? p : x)) : [...this.list, p];
@@ -166,11 +178,11 @@ export class OptionPlans {
     if (pl === 'add') this.add();
     if (pl === 'cancel') { this.form = null; this.render(); }
     if (pl === 'fill') this.fill(b.closest('form'), b);
-    if (pl === 'open') { this.openId = this.openId === id ? null : id; this.render(); }
+    if (pl === 'open') { this.openId = this.openId === id ? null : id; this.render(); this.load(); }
     if (pl === 'edit' && p) { this.form = { ...p }; this.render(); }
     if (pl === 'chart' && p) this.onPick(isCoin(p.symbol) ? `BINANCE:${p.symbol.replace('-USD', 'USDT')}` : `YAHOO:${p.symbol}`);
     if (pl === 'bought' && p) { this.form = { ...p, bought: true }; this.render(); }
-    if (pl === 'practice' && p) this.practice.write({ ...p, side: 'buy' });
+    if (pl === 'practice' && p) { this.practice.write({ ...p, side: 'buy' }); this.context.want(p, false); }
     if (pl === 'delete' && p && await askConfirm(`Delete the ${labelOf(p.symbol)} ${p.strike} plan?`)) { this.data = this.list.filter((x) => x.id !== id); this.save(); this.render(); }
   }
 
@@ -193,7 +205,7 @@ export class OptionPlans {
     const stat = (label, v, small = '', k = '', tip = '') => `<div class="st-kpi"${tip ? ` title="${esc(tip)}"` : ''}><span>${label}</span><b class="${k}">${v}</b><small>${small}</small></div>`;
     const gain = p.bought && value > 0 ? (value / p.premium - 1) * 100 : null, unit = isCoin(p.symbol) ? 'coin' : 'share';
     const head = `<div class="pl-head"><button class="ev-link" data-pl="open" data-id="${esc(p.id)}" aria-expanded="${open}"><b>${esc(labelOf(p.symbol))}</b> ${money(p.strike)} ${p.type === 'C' ? 'call' : 'put'}, ${esc(day(p.expiry))}</button>
-      <span class="sc-tag ${p.bought ? 'up' : 'info'}">${p.bought ? 'Bought' : left ? 'Waiting' : 'Expired'}</span>${list.length && !p.bought ? `<span class="sc-tag ${met === list.length ? 'up' : ''}">${met} of ${list.length} signs</span>` : ''}<span class="spacer"></span>
+      <span class="sc-tag ${p.bought ? 'up' : 'info'}">${p.bought ? 'Bought' : left ? 'Waiting' : 'Expired'}</span>${list.length && !p.bought ? `<span class="sc-tag ${met === list.length ? 'up' : ''}">${met} of ${list.length} signs</span>` : ''}${this.reportTag(p)}<span class="spacer"></span>
       <label class="nw-check" title="${p.bought ? 'When it passes your gain or loss' : p.type === 'C' ? 'When all the signs are there' : 'A put has no signs: this alert works once you have bought it'}"><input type="checkbox" data-alert="${esc(p.id)}"${p.alert ? ' checked' : ''}> Alert me</label>
       <button class="sc-stat link" data-pl="chart" data-id="${esc(p.id)}">Chart</button>${this.practice.buttonFor(p)}${p.bought ? '' : `<button class="sc-stat link" data-pl="bought" data-id="${esc(p.id)}">I bought it</button>`}<button class="sc-stat link" data-pl="edit" data-id="${esc(p.id)}">Edit</button><button class="sc-stat link" data-pl="delete" data-id="${esc(p.id)}">Delete</button></div>`;
     const stats = `<div class="st-kpis">${[
@@ -207,11 +219,27 @@ export class OptionPlans {
     return `<section class="pl-card">${head}${stats}${open ? this.details(p, { own, price, list, s, value }) : ''}</section>`;
   }
 
+  reportTag(p) {
+    const r = reportOf(this.context.factsOf(p.symbol)?.facts, p.expiry);
+    return r?.inside && r.days <= 21 && daysTo(p.expiry) ? `<span class="sc-tag info" title="Its next earnings report, before this option expires">Report ${r.days ? `in ${r.days} day${r.days === 1 ? '' : 's'}` : 'today'}</span>` : '';
+  }
+
+  /** What else there is to know; none of it counts as a sign. */
+  contextHtml(p) {
+    const coin = isCoin(p.symbol), x = this.context, rows = readings(p, x.parts(p, this.ivOf(p), coin)), news = x.news(p.symbol), events = x.events(p.symbol), now = Date.now() / 1000, reading = !coin && !x.factsOf(p.symbol);
+    const link = (u, t) => (/^https?:\/\//.test(u) ? `<a href="${esc(u)}" target="_blank" rel="noopener noreferrer">${esc(t)}</a>` : esc(t));
+    return `<div class="pl-know"><h4>Good to know <small>not counted as signs</small></h4>
+      <dl>${rows.map((r) => `<div${r.tip ? ` title="${esc(r.tip)}"` : ''}><dt>${esc(r.label)}</dt><dd class="${r.tone === 'good' ? 'up' : r.tone === 'bad' ? 'down' : ''}"><span>${esc(r.say)}</span></dd></div>`).join('')}${reading ? '<div><dt>Company</dt><dd class="muted">Reading its figures…</dd></div>' : ''}</dl>
+      <h4>News of the last 30 days</h4>${news == null ? '<p class="muted">Looking for news…</p>' : news.length ? `<ul class="pl-news">${news.map((n) => `<li><span class="sc-tag info">${esc(n.label)}</span> ${link(n.link, n.title)} <small>${esc(n.source)}, ${ago(n.t, now)}${n.outlets > 1 ? `, ${n.outlets} outlets` : ''}</small></li>`).join('')}</ul>` : '<p class="muted">Nothing big found. A story can be missed.</p>'}
+      ${events.length ? `<h4>From your event log</h4><ul class="pl-news">${events.map((e) => `<li>${esc(e.name)} <small>${esc(day(e.date))}</small></li>`).join('')}</ul>` : ''}</div>`;
+  }
+
   details(p, { own, price, list, s, value }) {
     if (!own?.closes || s.need == null) return '<div class="pl-more muted">Loading prices…</div>';
     const past = s.days ? pastMoves(own.closes, s.need, s.days) : null, way = s.need >= 0 ? 'rose' : 'fell', rate = (x) => (x.hit == null ? '—' : `${fixed(x.hit, 0)}%`);
     return `<div class="pl-more">
       ${list.length ? `<div><h4>Signs to wait for</h4><ul class="pl-signs">${list.map((x) => `<li class="${x.ok ? 'up' : x.ok === false ? 'down' : 'muted'}"><b>${x.ok ? '✓' : x.ok === false ? '✗' : '?'}</b> <span>${esc(x.label)}</span> <small>${esc(x.say)}</small></li>`).join('')}</ul></div>` : ''}
+      ${this.contextHtml(p)}
       ${this.chart.html(p, price, s.days, (p.bought && value > 0 && volatilityOf({ type: p.type, strike: p.strike, price, days: s.days, premium: value })) || s.iv || 0.5)}
       <div><h4>Has it moved that much before?</h4>${past?.all.n ? `<p>Over any ${s.days} days, ${esc(labelOf(p.symbol))} ${way} ${fixed(Math.abs(s.need), 0)}% or more <b>${rate(past.all)}</b> of the time${past.low.n >= 60 ? `, and <b>${rate(past.low)}</b> from days when it was 30% or more under its high` : ''}.</p><p class="muted">From ${esc(own.closes[0].d.slice(0, 4))} on. These periods overlap, so a few big moves count many times, and the past can be better than what comes.</p>` : '<p class="muted">Not enough history for that.</p>'}${p.note ? `<p>${esc(p.note)}</p>` : ''}</div></div>`;
   }

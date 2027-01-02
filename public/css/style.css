@@ -467,6 +467,20 @@ body[data-full=charts] .cell-tools [data-cell=full] { color: var(--accent-text);
 .pl-signs li { padding: 3px 0; }
 .pl-signs span { color: var(--text); }
 .pl-signs small { color: var(--muted); }
+.pl-know { grid-column: 1 / -1; }
+.pl-know h4:not(:first-child) { margin-top: 12px; }
+.pl-know h4 small { color: var(--muted); font-weight: 400; }
+.pl-know dl { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 420px), 1fr)); gap: 0 28px; margin: 0; }
+.pl-know dl > div { display: grid; grid-template-columns: 124px minmax(0, 1fr); gap: 10px; padding: 5px 0; border-top: 1px solid var(--border); }
+.pl-know dt { color: var(--muted); }
+.pl-know dd { margin: 0; padding-left: 9px; border-left: 2px solid var(--border); }
+.pl-know dd.up { border-color: var(--up); }
+.pl-know dd.down { border-color: var(--down); }
+.pl-know dd span { color: var(--text); }
+.pl-news { margin: 0; padding: 0; list-style: none; }
+.pl-news li { padding: 3px 0; }
+.pl-news a { color: var(--text-strong); }
+.pl-news small { color: var(--muted); }
 .pl-chart { order: -1; grid-column: 1 / -1; min-width: 0; }
 .pl-read { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 18px; min-height: 24px; margin-bottom: 6px; font-variant-numeric: tabular-nums; }
 .pl-read b { color: var(--text-strong); }

@@ -2,7 +2,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { foundStories } from '../lib/news.mjs';
-import { pieces, pickTopic, pickDay } from '../public/js/event-finder.js';
+import { pieces, pickTopic } from '../public/js/event-finder.js';
+import { pickDay } from '../public/js/move-reasons.js';
 import { typeOf, wasBig, bigFor, askFor, WATCH, TYPES, cleanLog, bigMoves, dayOf, unixOf } from '../public/js/event-moves.js';
 import { activeEvent } from '../public/js/screener-events.js';
 

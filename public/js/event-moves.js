@@ -136,7 +136,7 @@ const KINDS = [
   ['crypto', /\b(bitcoin|crypto\w*|ethereum|ether|stablecoins?|blockchain|solana|xrp|btc|eth|binance|coinbase)\b/i],
   ['energy', /\b(oil|crude|opec\+?|gasoline|gas prices?|natural gas|lng|refiner(?:y|ies)|energy prices?)\b/i],
   ['crisis', /\b(bank (?:run|failure|collapse)|bankruptcy|chapter 11|defaults?|recession|credit rating|downgrades? us|bailout|liquidity crisis)\b/i],
-  ['tech', /\b(breakthrough|unveils?|launch(?:es|ed)?|new (?:chip|model|product|gpu|ai)|patent|quantum|approv(?:es|ed|al))\b/i],
+  ['tech', /\b(breakthrough|fda|(?:phase|stage) (?:\d|i+)\w*|late-stage|(?:clinical|drug|vaccine) trial|trial (?:results?|data)|unveils?|launch(?:es|ed)?|new (?:chip|model|product|gpu|ai)|patent|quantum|approv(?:es|ed|al))\b/i],
   ['health', /\b(pandemic|outbreak|virus|earthquake|hurricane|tsunami|typhoon|wildfires?)\b/i],
   ['politics', /\b(election|president|congress|senate|parliament|government shutdown|prime minister|impeach\w*|supreme court)\b/i],
 ];

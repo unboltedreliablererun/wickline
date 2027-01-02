@@ -23,6 +23,8 @@ import { vciBars, vciGranularity, vciListing, vciMeta, vciQuotes, VCI_TZ_OFFSET,
 import { metalFutures } from './lib/search-aliases.mjs';
 import { optionsQuery, optionsBody } from './lib/options.mjs';
 import { stockFacts } from './lib/stock-facts.mjs';
+import { jumpsOf, linkScores, movesOf, pulseOf, shocksOf } from './lib/market-themes.mjs';
+import { THEMES } from './public/js/themes.js';
 import { communityFile, isCommunityPath } from './lib/community.mjs';
 import { envProxy, onServerProxyChange, setServerProxy } from './lib/proxy.mjs';
 import { parseTf, yahooPlan, basePlan, aggregateSessions, sessionStart, overnightStart } from './public/js/timeframes.js';
@@ -946,6 +948,24 @@ function refreshTechnicals(market, symbols) {
 /** The screener's markets: 'us' (Nasdaq's full list), or a stock market of the heatmap (its largest companies). */
 const isScreenerMarket = (m) => m === 'us' || (Object.hasOwn(HEATMAP_MARKETS, m) && m !== 'crypto');
 
+// The screener's "Big themes" (lib/market-themes.mjs), worked out again when more closes have come in.
+let usInfo = new Map(); // symbol -> { ind, sec, n, m } of the US stocks worth 2 billion dollars or more
+let themesKept = { key: '', t: 0, body: null }, themesJob = null;
+async function marketThemes() {
+  await screener('us'); // also starts reading the closes
+  const info = usInfo, symbols = [...info.keys()].filter((s) => techCache.get(s)?.times?.length), total = Math.min(TECH_SIZE, info.size);
+  if (symbols.length < 200) return gzipSync(JSON.stringify({ done: symbols.length, total, themes: {}, shocks: [], jumps: [] }));
+  const key = `${symbols.length} ${Math.max(...symbols.map((s) => techCache.get(s).t))}`;
+  if (key !== themesKept.key && Date.now() - themesKept.t > 60000) await (themesJob ||= (async () => {
+    const moves = movesOf(new Map(symbols.map((s) => [s, techCache.get(s)]))), market = symbols.slice(0, 300);
+    const themes = {}, rest = () => new Promise((ok) => { setImmediate(ok); }); // takes a second in all: other requests get their turn in between
+    for (const x of THEMES) { await rest(); themes[x.id] = { pulse: pulseOf(moves, x.leaders, market), links: Object.fromEntries(linkScores(moves, x.leaders, market)) }; }
+    await rest();
+    themesKept = { key, t: Date.now(), body: gzipSync(JSON.stringify({ done: symbols.length, total, themes, shocks: shocksOf(moves, info), jumps: jumpsOf(moves, info).map((x) => ({ ...x, n: info.get(x.s).n, m: info.get(x.s).m })) })) };
+  })().finally(() => { themesJob = null; }));
+  return themesKept.body;
+}
+
 const screenerCache = new Map(); // market -> { t, body }
 async function screener(market = 'us') {
   const hit = screenerCache.get(market);
@@ -971,6 +991,7 @@ async function screener(market = 'us') {
   });
   const info = insights(rows);
   markFallen(rows);
+  if (market === 'us') usInfo = new Map(rows.filter((r) => r.m >= 2e9).slice(0, TECH_SIZE).map((r) => [r.s, { ind: r.ind, sec: r.sec, n: r.n, m: r.m }]));
   for (const r of rows) { delete r.sma50; delete r.sma200; delete r.hi52; delete r.lo52; delete r.hi20; delete r.lo20; }
   const techTotal = Math.min(TECH_SIZE, symbols.length);
   const body = gzipSync(JSON.stringify({
@@ -1561,6 +1582,11 @@ async function handleApi(url, req, res, mcp) {
       const base = {};
       for (const [sym, x] of techCache) { const c = x.times && closesAround(x.times, x.closes, t); if (c?.[0] > 0) base[sym] = c.map((v) => v && Math.round(v * 1e4) / 1e4); }
       return sendJson(res, 200, { base });
+    }
+    if (url.pathname === '/api/screener/themes') {
+      const body = await marketThemes();
+      res.writeHead(200, { 'Content-Type': MIME['.json'], 'Content-Encoding': 'gzip', 'Cache-Control': 'no-store', ...CORS });
+      return res.end(body);
     }
     if (url.pathname === '/api/screener') {
       const market = p.get('market') || 'us';

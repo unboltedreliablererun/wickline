@@ -1,12 +1,14 @@
 // Finds events for the event log (event-log.js) without the reader typing them:
 //   1. big news about war, trade and central banks, when several outlets report it. News of the last days is added
 //      at once; older news only if something moved enough, and what is a week old and moved nothing goes again.
+//   3. single large companies that jumped or dropped on something else than earnings: a drug result, a buyout, a big contract.
 //   2. days on which a followed stock, coin or commodity moved far more than usual: with the headline most outlets had that day.
 // The headlines come from the app's server (/api/news/find, a Google News search). The first time it looks back a year.
 
 import { apiUrl, dataMode } from './env.js';
 import { store } from './util.js';
 import { later } from './background-timer.js';
+import { pickDay, pickStock, reasonKind, searchFor } from './move-reasons.js';
 import { TOPICS, WATCH, askFor, bigFor, bigMoves, dayOf, labelOf, movesAfter, typeOf, unixOf, wasBig } from './event-moves.js';
 
 const DAY = 86400, YEAR = 355, NEW = 4, GAP_MS = 1200, EVERY_MS = 30 * 60000;
@@ -24,17 +26,6 @@ export function pieces(from, now, days) {
 /** The stories of a topic worth an event: really about it, and reported by enough outlets (fewer while it is new). */
 export function pickTopic(type, stories, now, max = 3) {
   return stories.filter((s) => typeOf(s.title) === type && s.outlets >= (s.first > now - NEW * DAY ? 2 : 3)).slice(0, max);
-}
-
-const ROSE = /\b(rises?|rose|jump(?:s|ed)?|soar(?:s|ed)?|surg(?:es|ed|ing)|rall(?:y|ies|ied)|gain(?:s|ed)?|climb(?:s|ed)?|rebound(?:s|ed)?|higher|record high|spikes?)\b/i;
-const FELL = /\b(falls?|fell|drop(?:s|ped)?|plunge[sd]?|slid(?:es?)?|slump(?:s|ed)?|sink(?:s)?|sank|tumble[sd]?|crash(?:es|ed)?|sell-?off|lower|plummet(?:s|ed)?|los(?:es|ses))\b/i;
-/** Whether a headline speaks of the other direction only. */
-const wrongWay = (title, up) => (up ? FELL.test(title) && !ROSE.test(title) : ROSE.test(title) && !FELL.test(title));
-
-/** The headline for a symbol's big day: the one most outlets had that doesn't say the opposite of what happened; null when there is none. */
-export function pickDay(stories, up) {
-  const fits = stories.filter((s) => !wrongWay(s.title, up));
-  return fits.find((s) => s.outlets >= 2) || fits[0] || null;
 }
 
 export class EventFinder {
@@ -62,6 +53,14 @@ export class EventFinder {
     const r = await fetch(apiUrl(`api/news/find?${new URLSearchParams({ q, from: Math.floor(from), to: Math.floor(to) })}`)), j = await r.json();
     if (!r.ok) throw Object.assign(new Error(j.error || `HTTP ${r.status}`), { status: r.status });
     return j.stories || [];
+  }
+
+  /** The last month's jumps of companies worth 10 billion dollars or more, the largest moves first: [{ s, n, d, pct }]. */
+  async jumps() {
+    try {
+      const r = await fetch(apiUrl('api/screener/themes')), j = await r.json();
+      return (j.jumps || []).filter((x) => x.m >= 1e10 && Math.abs(x.pct) >= 12).sort((a, b) => Math.abs(b.pct) - Math.abs(a.pct)).slice(0, 25);
+    } catch { return []; }
   }
 
   /** all: the whole year again; else from a day before the last look on (a year the first time). */
@@ -116,6 +115,17 @@ export class EventFinder {
         if (log.log.items.some((e) => e.id === id) || log.log.gone?.includes(id)) continue;
         const start = unixOf(x.d), s = pickDay(await search(askFor(ask), start - 0.5 * DAY, start + 1.25 * DAY) || [], lead.pct > 0);
         if (s) add({ id, name: s.title, type: typeOf(s.title, ask), date: x.d, link: s.link, symbol: wide ? '' : lead.s, note: `${x.moves.slice(0, 5).map((m) => `${labelOf(m.s)} ${pct(m.pct)}`).join(', ')} that day. ${told(s)}` });
+      }
+      // 3. Large companies that jumped or dropped in a day, of all US stocks, unless it was their earnings.
+      for (const x of misses < 4 ? await this.jumps() : []) {
+        const id = `auto-${x.d}-${x.s}`;
+        if (log.log.items.some((e) => e.id === id || (e.symbol === x.s && Math.abs(unixOf(e.date) - unixOf(x.d)) <= 2 * DAY)) || log.log.gone?.includes(id) || this.state.seen?.includes(id)) continue;
+        this.say(`Reading why ${x.s} moved…`);
+        const start = unixOf(x.d), found = await search(searchFor(x.s, x.n), start - 0.5 * DAY, start + 1.25 * DAY);
+        if (!found) break;
+        this.state.seen = [...(this.state.seen || []), id].slice(-300);
+        const s = pickStock(found, x.s, x.n, x.pct > 0), kind = s && reasonKind(s.title)?.[0];
+        if (s && kind !== 'earnings' && kind !== 'rating') add({ id, name: s.title, type: typeOf(s.title, x.s), date: x.d, link: s.link, symbol: x.s, note: `${x.s} ${pct(x.pct)} that day. ${told(s)}` });
       }
       if (misses < 4) { this.state.last = Math.floor(now); this.keep(); } // else the next look starts where this one did
     } catch (e) { this.trouble = e.message; } finally {

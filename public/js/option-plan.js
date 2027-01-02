@@ -157,6 +157,31 @@ function checks(p, price, { report = null, dear = null }) {
   ];
 }
 
+/** What a plan has made with the option at `value`, in % of the money in it: since it was opened, or else since it was planned. */
+export function gainPct(p, value, price) {
+  const basis = basisOf(p, price), money = moneyIn(p, p.premium, basis);
+  return value == null || !(money > 0) || (rules(p).shares && !(price > 0)) ? null : (gainOf(p, p.premium, basis, value, price) / money) * 100;
+}
+
+export const PLAN_SORTS = Object.freeze({ held: 'Open first', best: 'Highest gain', worst: 'Largest loss', expiry: 'Expires first', signs: 'Most signs', stock: 'By stock' });
+/** Plans in order. of(p): { gain (% or null), signs (share that is there, 0 to 1, or null) }. What has no figure goes last. */
+export function sortPlans(list, by, of) {
+  const soon = (a, b) => (a.expiry < b.expiry ? -1 : a.expiry > b.expiry ? 1 : 0), last = (x, y, dir) => (x == null) - (y == null) || (x == null ? 0 : dir * (x - y));
+  const order = { held: (a, b) => b.bought - a.bought || soon(a, b), best: (a, b) => last(of(a).gain, of(b).gain, -1) || soon(a, b), worst: (a, b) => last(of(a).gain, of(b).gain, 1) || soon(a, b), expiry: soon,
+    signs: (a, b) => last(of(a).signs, of(b).signs, -1) || soon(a, b), stock: (a, b) => a.symbol.localeCompare(b.symbol) || soon(a, b) };
+  return [...list].sort(order[by] || order.held);
+}
+/**
+ * The choices of the filter: [value, label]: every stock with more than one plan or beside others, and every industry. industry(symbol):
+ * its name, or ''. Value: 's:NVDA' or 'i:Semiconductors'.
+ */
+export function planGroups(list, industry) {
+  const symbols = [...new Set(list.map((p) => p.symbol))].sort(), count = new Map();
+  for (const s of symbols) { const i = industry(s); if (i) count.set(i, (count.get(i) || 0) + 1); }
+  return symbols.length < 2 ? [] : [...symbols.map((s) => [`s:${s}`, s.replace(/-USD$/, '')]), ...[...count.keys()].sort().map((i) => [`i:${i}`, `${i} (${count.get(i)})`])];
+}
+export const inGroup = (p, group, industry) => !group || (group.startsWith('s:') ? p.symbol === group.slice(2) : industry(p.symbol) === group.slice(2));
+
 /** What a plan's alert has to say now: { key, text } or null. key: what was told, so it is said once. value: the option's price now, when it is held; price: the stock's. */
 export function alertOf(p, list, value = null, price = null) {
   if (!p.alert) return null;

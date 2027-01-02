@@ -12,6 +12,9 @@ import { CryptoScreener } from './crypto-screener.js';
 import { momentOf, TYPES } from './event-moves.js';
 import { logged, activeEvent, eventIdeas, eventOptions, eventTag, sinceText } from './screener-events.js';
 import { StockNews, bigNews, newsTag } from './stock-news.js';
+import { ACTIVE, LINKED, STANDS, partsOf, placeAll, standOf, themeNews, viewsOf, yearOf } from './themes.js';
+import { MoveReasons, pickStock, reasonKind, searchFor } from './move-reasons.js';
+import { later } from './background-timer.js';
 import { groupName as sectorName, MARKETS as HEATMAP_MARKETS, tileCode } from './heatmap.js';
 
 /** Markets: the heatmap's stock markets ('us' is every US-listed stock; the others, a market's largest companies). */
@@ -36,6 +39,7 @@ export const IDEAS = [
   { id: 'downtrend', label: t('sc.idea.downtrend'), hint: t('sc.idea.downtrendHint'), filter: (r) => has(r, 'downtrend'), sort: ['r1m', 1] },
   { id: 'oversold', label: t('sc.idea.oversold'), hint: t('sc.idea.oversoldHint'), filter: (r) => has(r, 'oversold'), sort: ['rsi', 1] },
   { id: 'fallen', label: 'Fallen big names', hint: 'Large companies 30% or more under their 52-week high, those that may be turning first', cap: 1e10, filter: (r) => !!r.fall, sort: ['stage', -1] },
+  { id: 'chain', label: 'Big themes', hint: 'News that moves several industries at once (AI, war, oil, a drug result…): what it helps, what it hurts, and days that stand out by themselves', filter: (r) => !!r.place, sort: ['y1', -1] },
   { id: 'overbought', label: t('sc.idea.overbought'), hint: t('sc.idea.overboughtHint'), filter: (r) => has(r, 'overbought'), sort: ['rsi', -1] },
   ...eventIdeas(EVENT_MOVE),
   { id: 'gaps', label: t('sc.idea.gaps'), hint: t('sc.idea.gapsHint'), filter: (r) => has(r, 'gap-up', 'gap-down'), sort: ['gapAbs', -1] },
@@ -53,6 +57,16 @@ const COLUMNS = [
   ['m', t('sc.col.mktCap')], ['d50', t('sc.col.vs50')], ['d200', t('sc.col.vs200')], ['h52', t('sc.col.from52h')], ['rsi', 'RSI'],
   ['r1m', t('sc.col.r1m')], ['sig', t('sc.col.signals')],
 ];
+
+const SYM = ['s', t('common.symbol')], PRICE = ['p', t('common.price')], CHG = ['c', t('common.changePct')], HIGH = ['h52', t('sc.col.from52h')], MONTH = ['r1m', t('sc.col.r1m')], CAP = ['m', t('sc.col.mktCap')], STAND = ['stand', 'Now'];
+const DAY_TIP = 'The stock\'s whole move that day, the market included', AFTER = ['after', 'Since', 'From that day\'s close to the latest one'];
+/** The columns of "Big themes", by the kind of view, and how each is sorted at first. */
+const VIEW_COLUMNS = {
+  theme: [SYM, PRICE, CHG, ['part', 'What it does'], ['link', 'Link', 'How closely its daily moves followed the theme\'s leaders over six months, apart from the whole market: 100 is exactly, 0 not at all, below 0 the other way. From 40 on it is clear'], MONTH, ['y1', '1 year'], HIGH, STAND, CAP, ['news', 'Last week\'s news']],
+  shock: [SYM, PRICE, ['part', 'Industry'], ['day', 'That day', DAY_TIP], AFTER, MONTH, HIGH, STAND, CAP, ['news', 'Last week\'s news']],
+  jumps: [SYM, PRICE, ['jd', 'Day'], ['day', 'Move', DAY_TIP], AFTER, ['peers', 'Its industry', 'The middle move of the other stocks of its industry that day: when they moved too, the news may reach further than one company'], ['part', 'Industry'], CAP, ['why', 'Most reported that day']],
+};
+const VIEW_SORTS = { theme: ['y1', -1], shock: ['day', -1], jumps: ['jd', -1] };
 
 // Signal ids (from lib/screener.mjs) → [label in the UI language, tone].
 const TAGS = {
@@ -93,6 +107,7 @@ export function jumpTag(r, news, events) {
 }
 
 const pct = (v, d = 2) => (v == null ? '—' : `${v > 0 ? '+' : v < 0 ? '−' : ''}${fixed(Math.abs(v), d)}%`);
+const whole = (v) => pct(v == null ? null : Math.round(v), 0); // no "−0%"
 const cls = (v) => (v > 0 ? 'up' : v < 0 ? 'down' : '');
 export function fmtCap(m, cur = 'USD') {
   if (!m) return '—';
@@ -117,12 +132,12 @@ function tag(r, id) {
  * Rows that pass an idea and the filters, sorted. Exported for tests. fx: dollars per unit of the
  * market caps' currency (the size filter is in dollars); null when unknown, which skips that filter.
  */
-export function applyScreen(rows, { idea = 'gainers', cap = 0, vol = 0, sector = '', ind = '', stage = '', priceMin = 0, fx = 1 } = {}, sort = null) {
+export function applyScreen(rows, { idea = 'gainers', cap = 0, vol = 0, sector = '', ind = '', stage = '', part = '', tech = false, priceMin = 0, fx = 1 } = {}, sort = null) {
   const def = IDEAS.find((x) => x.id === idea) || IDEAS[0];
   const [key, dir] = sort || def.sort;
-  const val = (r) => (key === 'gapAbs' ? Math.abs(r.gap ?? 0) : key === 'stage' || (key === 'sig' && def.id === 'fallen') ? r.fall?.stage : key === 'sig' ? r.sig.length : r[key]);
+  const val = (r) => (key === 'gapAbs' ? Math.abs(r.gap ?? 0) : key === 'stage' || (key === 'sig' && def.id === 'fallen') ? r.fall?.stage : key === 'sig' ? r.sig.length : key === 'part' ? r.place?.label : key === 'stand' ? STAND_ORDER.indexOf(r.stand) : key === 'news' ? r.demand ?? null : r[key]), chain = (r) => def.id !== 'chain' || (!!r.place && (part ? r.place.part === part : tech || !r.place.tech));
   return rows
-    .filter((r) => (!cap || fx == null || (r.m || 0) * fx >= cap) && ((r.av ?? r.v) || 0) >= vol && (!sector || r.sec === sector) && (!ind || r.ind === ind) && (def.id !== 'fallen' || stage === '' || r.fall?.stage === Number(stage)) && (r.p || 0) >= priceMin && def.filter(r))
+    .filter((r) => (!cap || fx == null || (r.m || 0) * fx >= cap) && ((r.av ?? r.v) || 0) >= vol && (!sector || r.sec === sector) && (!ind || r.ind === ind) && (def.id !== 'fallen' || stage === '' || r.fall?.stage === Number(stage)) && (r.p || 0) >= priceMin && def.filter(r) && chain(r))
     .sort((a, b) => {
       const x = val(a), y = val(b);
       if (x == null && y == null) return 0;
@@ -133,6 +148,12 @@ export function applyScreen(rows, { idea = 'gainers', cap = 0, vol = 0, sector =
 }
 
 const ROWS = 300;
+const STAND_ORDER = Object.keys(STANDS).reverse();
+const NOTES = {
+  theme: 'A list to research, not stocks to buy: it is hand-made, and what is connected also falls together. In tests on large US stocks, those strongest over a year did only a little better than the rest in the next one.',
+  shock: 'Found from prices alone. In a test on 2010–2017 the clearest such days were real news (the US downgrade, Brexit, the 2016 election), but buying what rose that day didn\'t pay: a month later it stood no better than the market.',
+  jumps: 'In a test on large US stocks of 2009–2017, a stock that jumped or dropped this much did better than the market a month later about half the time. The headline is the one most outlets had, which isn\'t always the reason.',
+};
 const FALLEN_NOTE = 'A watchlist, not a buy signal. When tested on the 100 most traded US stocks of 2010–2017, every stage did about the same: roughly 60% stood higher three months later, and 43–50% first fell 10% or more.';
 
 export class Screener {
@@ -151,6 +172,8 @@ export class Screener {
     this.state = { market: 'us', idea: 'gainers', cap: 2e9, vol: 5e5, sector: '', priceMin: 0, ...saved };
     if (!MARKETS.some(([k]) => k === this.state.market)) this.state.market = 'us';
     this.news = new StockNews(() => { this.newsPaint ||= setTimeout(() => { this.newsPaint = null; if (this.state.tab !== 'futures') this.render(); }, 1500); });
+    this.reasons = new MoveReasons(() => { this.newsPaint ||= setTimeout(() => { this.newsPaint = null; if (this.state.tab !== 'futures') this.render(); }, 800); });
+    this.themes = null; // what /api/screener/themes said
     this.sort = null; // column clicked by the user (else the idea's own order)
 
     // The Crypto tab has a body of its own, so each tab keeps its place.
@@ -286,6 +309,19 @@ export class Screener {
     } catch { if (ask === this.sinceAsk) this.sinceAsk = null; /* the next refresh asks again */ }
   }
 
+  /** What the prices say about themes; asked again every 10 minutes, and while the closes still come in. */
+  async loadThemes() {
+    const key = `${this.data?.tech.done}|${Math.floor(Date.now() / 600000)}`;
+    if (this.themesAsk === key) return;
+    this.themesAsk = key;
+    try {
+      const r = await fetch(apiUrl('api/screener/themes')), j = await r.json();
+      if (!r.ok) throw new Error(j.error);
+      this.themes = j;
+      this.render();
+    } catch { if (this.themesAsk === key) later(() => { if (this.themesAsk === key) this.themesAsk = null; }, 15000); }
+  }
+
   save() { store.set('screener', this.state); }
 
   onChange(e) {
@@ -304,7 +340,7 @@ export class Screener {
       this.load();
       return;
     }
-    this.state[k] = k === 'sector' || k === 'ind' || k === 'stage' || k === 'since' ? e.target.value : Number(e.target.value) || 0;
+    this.state[k] = k === 'sector' || k === 'ind' || k === 'stage' || k === 'since' || k === 'part' ? e.target.value : k === 'tech' ? e.target.checked : Number(e.target.value) || 0;
     if (k === 'sector') this.state.ind = '';
     if (k === 'since') this.sort = e.target.value && e.target.value !== 'none' && !['evup', 'evdown'].includes(this.state.idea) ? ['se', -1] : null;
     if (k === 'cap') delete this.state.capBefore;
@@ -318,19 +354,23 @@ export class Screener {
     if (idea) { this.setIdea(idea.dataset.idea); this.sort = null; this.limit = ROWS; this.selected = -1; this.save(); this.render(); return; }
     const sector = e.target.closest('[data-sector]');
     if (sector) { this.state.sector = this.state.sector === sector.dataset.sector ? '' : sector.dataset.sector; this.state.ind = ''; this.save(); this.render(); return; }
+    const view = e.target.closest('[data-view]');
+    if (view) { this.state.theme = view.dataset.view; this.state.part = ''; this.sort = null; this.limit = ROWS; this.selected = -1; this.save(); this.render(); return; }
+    const part = e.target.closest('[data-part]');
+    if (part) { this.state.part = this.state.part === part.dataset.part ? '' : part.dataset.part; this.limit = ROWS; this.selected = -1; this.save(); this.render(); return; }
     if (e.target.closest('[data-more]')) { this.limit = Infinity; this.render(); return; }
     const copy = e.target.closest('[data-copy]');
     if (copy) { this.copySymbols(copy); return; }
     const th = e.target.closest('[data-sort]');
     if (th) {
       const key = th.dataset.sort;
-      const cur = this.sort || IDEAS.find((x) => x.id === this.state.idea).sort;
+      const cur = this.sort || (this.state.idea === 'chain' && this.view ? VIEW_SORTS[this.view.kind] : IDEAS.find((x) => x.id === this.state.idea).sort);
       this.sort = [key, cur[0] === key ? -cur[1] : key === 's' || key === 'sec' ? 1 : -1];
       this.render();
       return;
     }
     const row = e.target.closest('[data-row]');
-    if (row) this.pick(Number(row.dataset.row));
+    if (row && !e.target.closest('a')) this.pick(Number(row.dataset.row));
   }
 
   /** An idea with a company size of its own sets that filter; leaving the idea puts the old one back. */
@@ -371,6 +411,45 @@ export class Screener {
     this.pickTimer = setTimeout(() => this.onPick(`YAHOO:${r.s}`), 120);
   }
 
+  /** "Big themes": what there is to look at, then the parts of the picked one and what to know about it. */
+  chainHtml(d, log) {
+    if (this.state.market !== 'us') return '<div class="sc-note">This list is of US-listed stocks: pick the US market above.</div>';
+    const v = this.view, on = this.state.part, parts = partsOf(d.rows.filter((r) => r.m >= (this.state.cap || 0)), v), picked = parts.find((p) => p.id === on);
+    const dayText = (x) => new Date(`${x}T00:00:00Z`).toLocaleDateString(locale, { timeZone: 'UTC', day: 'numeric', month: 'short' }), some = (l) => l.slice(0, 2).map((g) => esc(g.g)).join(', ');
+    const card = (x) => {
+      const sel = x.id === v.id;
+      let name = esc(x.label), a = '', b = '', tip = '';
+      if (x.kind === 'shock') {
+        const up = x.shock.groups.filter((g) => g.up), down = x.shock.groups.filter((g) => !g.up).reverse();
+        name = `${dayText(x.shock.d)}: ${x.shock.n} industries moved`;
+        a = up.length ? `<i class="up">▲</i> ${some(up)}` : ''; b = down.length ? `<i class="down">▼</i> ${some(down)}` : ''; tip = 'A day on which several industries moved far more than usual against the market';
+      } else if (x.kind === 'jumps') { a = 'Drug results, buyouts, contracts'; b = 'Last 20 sessions'; tip = 'Stocks worth $2B or more that rose or fell 10% or more in a day, at least 5 times their usual move'; } else {
+        const p = x.pulse, now = p && Math.abs(p.times) >= ACTIVE;
+        a = p ? `1 month <i class="${cls(Math.round(p.month))}">${whole(p.month)}</i> vs market` : '…'; b = p ? (now ? `<b class="sc-now">Moving now</b>` : 'Nothing unusual') : ''; tip = `${x.theme.about}.${p ? ` Its leaders' month against the market is ${Math.abs(p.times)} times its usual size.` : ''}`;
+      }
+      return `<button data-view="${esc(x.id)}" class="${sel ? 'on' : ''}" aria-pressed="${sel}" title="${esc(tip)}"><b>${name}</b><span>${a}</span><span>${b}</span></button>`;
+    };
+    let note = '';
+    if (v.kind === 'shock') {
+      const near = log.items.find((e) => !e.symbol && Math.abs(Date.parse(e.date) - Date.parse(v.shock.d)) <= 86400000), s = this.reasons.get(v.id);
+      note = near ? `<b>In your event log:</b> ${esc(near.name)} (${esc(near.date)}). ` : s ? `<b>Most reported that day:</b> <a href="${esc(s.link)}" target="_blank" rel="noopener">${esc(s.title)}</a> (${esc(s.source)}). ` : '';
+    } else if (v.kind === 'theme') note = `${esc(v.theme.about)}. `;
+    if (picked) note = `<b>${esc(picked.label)}:</b> ${esc(picked.why)}. ${note}`;
+    const busy = !this.themes ? 'Reading a year of prices…' : this.themes.done < Math.min(200, this.themes.total) ? 'Still reading prices: days that stand out and links appear in a few minutes.' : '';
+    return `<div class="sc-views" role="group" aria-label="Themes">${this.views.map(card).join('')}</div>
+      <div class="sc-chain${v.kind === 'theme' ? ' flow' : ''}" role="group" aria-label="Who it reaches">${parts.map((p) => `<button data-part="${esc(p.id)}" class="${p.id === on ? 'on' : ''}" aria-pressed="${p.id === on}" title="${esc(`${p.why}. The figures are the middle stock's.`)}"><b>${esc(p.label)}${v.kind === 'theme' && p.hurt ? ' <em>usually hurt</em>' : ''}</b><span>${p.n} stock${p.n === 1 ? '' : 's'}</span>${p.figures.map(([k, x]) => `<span>${k} <i class="${cls(Math.round(x))}">${whole(x)}</i></span>`).join('')}</button>`).join('')}</div>
+      <div class="sc-note">${busy ? `${busy} ` : ''}${note}${NOTES[v.kind]}</div>`;
+  }
+
+  /** The picked view, its rows' places and the headlines it needs. */
+  placeRows(d) {
+    this.views = viewsOf(this.themes);
+    this.view = this.views.find((x) => x.id === this.state.theme) || this.views.find((x) => x.kind === 'theme');
+    placeAll(d.rows, this.view, this.themes, new Date(sessionDay(0) * 1000).toISOString().slice(0, 10));
+    const y = yearOf(d.rows.filter((r) => r.m >= 2e9)), v = this.view;
+    for (const r of d.rows) if (r.place) { r.stand = standOf(r, y); r.demand = this.news.get(r.s) && v.theme ? themeNews(this.news.get(r.s), v.theme).length : null; }
+  }
+
   render() {
     const d = this.data;
     if (!d || !this.isOpen) return;
@@ -385,14 +464,23 @@ export class Screener {
     }
     if (!this.since && this.sort?.[0] === 'se') this.sort = null;
     this.loadSince();
-    const columns = this.since ? COLUMNS.toSpliced(3, 0, ['se', 'Since event']) : COLUMNS;
-    const all = applyScreen(d.rows, { ...st, fx: d.fx === undefined ? 1 : d.fx }, this.sort);
+    const chain = st.idea === 'chain';
+    if (chain) { this.placeRows(d); if (st.market === 'us') this.loadThemes(); }
+    const view = chain ? this.view : null;
+    const columns = chain ? VIEW_COLUMNS[view.kind] : this.since ? COLUMNS.toSpliced(3, 0, ['se', 'Since event']) : COLUMNS;
+    const all = applyScreen(d.rows, { ...st, fx: d.fx === undefined ? 1 : d.fx }, this.sort || (chain ? VIEW_SORTS[view.kind] : null));
     const capCur = d.capCur || 'USD';
     this.all = all;
     this.shown = all.slice(0, this.limit);
     if (st.idea === 'fallen' && (st.market === 'us')) this.news.want(this.shown.slice(0, 80).map((r) => r.s));
-    const news = (r) => (st.idea === 'fallen' ? bigNews(this.news.get(r.s), r.s, r.n) : null);
-    const sort = this.sort || IDEAS.find((x) => x.id === st.idea).sort;
+    if (chain && st.market === 'us') {
+      if (view.kind !== 'jumps') this.news.want(this.shown.slice(0, 60).map((r) => r.s));
+      const ask = view.kind === 'jumps' ? this.shown.slice(0, 40).map((r) => ({ key: `${r.s} ${r.jd}`, q: searchFor(r.s, r.n), day: r.jd, pick: (l) => pickStock(l, r.s, r.n, r.day > 0) }))
+        : view.kind === 'shock' ? [{ key: view.id, q: 'stock market', day: view.shock.d, pick: (l) => l.find((x) => x.outlets >= 2) || l[0] || null }] : [];
+      this.reasons.want(ask);
+    }
+    const news = (r) => (st.idea === 'fallen' || chain ? bigNews(this.news.get(r.s), r.s, r.n) : null);
+    const sort = this.sort || (chain ? VIEW_SORTS[view.kind] : IDEAS.find((x) => x.id === st.idea).sort);
     const sectors = [...new Set(d.rows.map((r) => r.sec).filter(Boolean))].sort();
     const inds = new Map(); // the industries of the picked sector, with their number of stocks
     for (const r of d.rows) if (r.ind && (!st.sector || r.sec === st.sector)) inds.set(r.ind, (inds.get(r.ind) || 0) + 1);
@@ -411,11 +499,17 @@ export class Screener {
           return `<td class="sc-sym" title="${esc([code !== r.s && r.s, r.n, r.sec && sectorName(r.sec), r.ind].filter(Boolean).join(' · '))}"><b>${esc(code)}</b><span>${esc(r.n || '')}</span></td>`;
         }
         case 'p': return `<td>${r.p != null ? r.p.toLocaleString(locale, { maximumFractionDigits: r.p < 1 ? 4 : 2, minimumFractionDigits: 2 }) : '—'}</td>`;
-        case 'se': case 'c': case 'd50': case 'd200': case 'h52': case 'r1m': return `<td class="${cls(r[key])}">${pct(r[key])}</td>`;
+        case 'day': case 'after': case 'peers': case 'se': case 'c': case 'd50': case 'd200': case 'h52': case 'r1m': case 'y1': return `<td class="${cls(r[key])}">${pct(r[key])}</td>`;
         case 'rv': return `<td class="${r.rv >= 2 ? 'hot' : ''}">${r.rv != null ? `${fixed(r.rv, 2)}×` : '—'}</td>`;
         case 'v': return `<td>${r.v != null ? formatVolume(r.v) : '—'}</td>`;
         case 'm': return `<td>${fmtCap(r.m, capCur)}</td>`;
         case 'rsi': return `<td class="${r.rsi > 70 ? 'down' : r.rsi < 30 ? 'up' : ''}">${r.rsi != null ? r.rsi.toFixed(0) : '—'}</td>`;
+        case 'part': { const x = r.place; return `<td class="sc-part" title="${esc(x.does)}"><b>${esc(x.label)}</b><span>${esc(x.does)}</span></td>`; }
+        case 'link': return `<td class="${Math.abs(r.link) >= LINKED ? 'sc-strong' : 'muted'}">${r.link == null ? '—' : String(r.link).replace('-', '−')}</td>`;
+        case 'jd': return `<td>${new Date(`${r.jd}T00:00:00Z`).toLocaleDateString(locale, { timeZone: 'UTC', day: 'numeric', month: 'short' })}</td>`;
+        case 'why': { const x = this.reasons.get(`${r.s} ${r.jd}`), k = x && reasonKind(x.title); return `<td class="sc-why">${x ? `${k ? `<span class="sc-tag info">${esc(k[1])}</span> ` : ''}<a href="${esc(x.link)}" target="_blank" rel="noopener" title="${esc(`${x.title} (${x.source})`)}">${esc(x.title)}</a>` : x === null ? '<span class="muted">No headline found</span>' : '<span class="muted">…</span>'}</td>`; }
+        case 'stand': { const x = STANDS[r.stand]; return `<td class="sc-left">${x ? `<span class="sc-tag ${x[1]}" title="${esc(x[2])}">${x[0]}</span>` : '—'}</td>`; }
+        case 'news': { const n = view.theme ? themeNews(this.news.get(r.s), view.theme) : []; return `<td class="sc-left">${n.length ? `<span class="sc-tag up" title="${esc(n.slice(0, 4).map((x) => `${x.title} (${x.source})`).join('\n'))}">About this theme</span>` : ''}${newsTag(news(r)) || (this.news.get(r.s) && !n.length ? '<span class="muted">—</span>' : '')}</td>`; }
         case 'sec': return `<td class="sc-sec">${esc(sectorName(r.sec))}</td>`;
         case 'sig': return `<td class="sc-tags">${eventTag(r, this.since, EVENT_MOVE)}${log.own.has(r.s) ? `<span class="sc-tag info" title="${esc(`${log.own.get(r.s).name} (${log.own.get(r.s).date}, event log)`)}">${esc(TYPES[log.own.get(r.s).type])}</span>` : ''}${fallen && r.fall ? fallTags(r) + jumpTag(r, news(r), log.items) + newsTag(news(r)) : ''}${r.sig.slice(0, fallen ? 1 : this.since ? 2 : 3).map((id) => tag(r, id)).join('')}</td>`;
         default: return '<td></td>';
@@ -453,18 +547,20 @@ export class Screener {
         <select class="select" data-f="sector" aria-label="${esc(t('sc.sectorLabel'))}"><option value="">${t('sc.allSectors')}</option>${sectors.map((s) => `<option value="${esc(s)}"${s === st.sector ? ' selected' : ''}>${esc(sectorName(s))}</option>`).join('')}</select>
         ${inds.size ? `<select class="select" data-f="ind" aria-label="Industry" title="Industry"><option value="">All industries</option>${[...inds.keys()].sort().map((x) => `<option value="${esc(x)}"${x === st.ind ? ' selected' : ''}>${esc(x)}</option>`).join('')}</select>` : ''}
         ${fallen ? `<select class="select" data-f="stage" aria-label="Stage" title="How far the fall has come"><option value="">All stages</option>${STAGES.map(([label], n) => `<option value="${n}"${String(st.stage ?? '') === String(n) ? ' selected' : ''}>${esc(label)}</option>`).reverse().join('')}</select>` : ''}
-        ${log.items.length ? `<select class="select" data-f="since" aria-label="Move since an event" title="How far every stock went since an event of your event log (News, Event log). Events of the past year.">${eventOptions(log.items, st.since)}</select>` : ''}
+        ${view?.id === 'ai' ? `<label class="sc-check"><input type="checkbox" data-f="tech"${st.tech ? ' checked' : ''}> Also the chip and computer companies</label>` : ''}
+        ${log.items.length && !chain ? `<select class="select" data-f="since" aria-label="Move since an event" title="How far every stock went since an event of your event log (News, Event log). Events of the past year.">${eventOptions(log.items, st.since)}</select>` : ''}
         <label class="sc-price">${t('sc.priceMin')} <input type="number" min="0" step="1" data-f="priceMin" value="${Number(st.priceMin) || ''}" placeholder="0"></label>
         <span class="muted sc-count">${count}</span>
         ${all.length ? `<button class="sc-stat link" data-copy title="${esc(t('sc.copyTitle', { n: all.length.toLocaleString(locale) }))}">${t('sc.copy')}</button>` : ''}
         <span class="spacer"></span>
         <span class="muted sc-updated">${d.limited ? `${t('sc.limited')} · ` : ''}${t('sc.updated', { time: updated })}${techNote}</span>
       </div>
-      ${this.since ? `<div class="sc-note">${sinceText(this.since, all, base)}</div>` : ''}
+      ${chain ? this.chainHtml(d, log) : ''}
+      ${this.since && !chain ? `<div class="sc-note">${sinceText(this.since, all, base)}</div>` : ''}
       ${fallen ? `<div class="sc-note">${FALLEN_NOTE}</div>` : ''}
       <div class="sc-table-wrap" tabindex="0" aria-label="${esc(t('sc.tableLabel'))}">
         ${this.shown.length ? `<table class="sc-table">
-          <thead><tr>${columns.map(([k, label]) => `<th data-sort="${k}" class="${sort[0] === k ? `sorted ${sort[1] > 0 ? 'asc' : 'desc'}` : ''}">${label}</th>`).join('')}</tr></thead>
+          <thead><tr>${columns.map(([k, label, tip]) => `<th data-sort="${k}"${chain && ['part', 'stand', 'news', 'why'].includes(k) ? ' data-left' : ''}${tip ? ` title="${esc(tip)}"` : ''} class="${sort[0] === k ? `sorted ${sort[1] > 0 ? 'asc' : 'desc'}` : ''}">${label}</th>`).join('')}</tr></thead>
           <tbody>${this.shown.map((r, n) => `<tr data-row="${n}" class="${r.s === active ? 'current ' : ''}${n === this.selected ? 'active' : ''}">${columns.map(([k]) => cell(r, k)).join('')}</tr>`).join('')}</tbody>
         </table>` : `<div class="st-empty"><b>${t('sc.noMatch')}</b><span>${t('sc.noMatchHint')}</span></div>`}
       </div>`;

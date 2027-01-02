@@ -151,6 +151,7 @@ const cleanDrawings = listOf(drawing);
  * `file:` entries are files in the app's data folder (desktop/, server.mjs), not in localStorage.
  */
 export const EXCLUDED = Object.freeze({
+  'wickline.optionPlansView': 'the order and filter of My plans on this computer',
   'wickline.apiBase': 'server address: a shared file could point the app at someone else\'s server',
   'wickline.tdKey': 'Twelve Data API key (a secret)',
   'wickline.tdRate': 'request rate of that key\'s plan',

@@ -5,6 +5,7 @@
 import { apiUrl, dataMode } from './env.js';
 import { store } from './util.js';
 import { cleanLog, labelOf, unixOf } from './event-moves.js';
+import { isSold, kindOf } from './option-kinds.js';
 import { LISTICLE, NEWS_KINDS, names } from './stock-news.js';
 
 const DAY = 86400;
@@ -87,9 +88,11 @@ export function planEvents(items, symbol, now = Date.now() / 1000) {
  * closes, versus and vix (daily closes); what isn't there yet is left out.
  */
 export function readings(p, { data, iv, closes, versus, vix, coin }, now = Date.now() / 1000) {
-  const out = [], f = data?.facts, add = (id, label, say, tone = '', tip = '') => out.push({ id, label, tone, say, tip }), left = (unixOf(p.expiry) + 21 * 3600 - now) / DAY;
+  const sold = isSold(p), out = [], f = data?.facts, add = (id, label, say, tone = '', tip = '') => out.push({ id, label, tone, say, tip }), left = (unixOf(p.expiry) + 21 * 3600 - now) / DAY;
+  const top = kindOf(p) === 'covered' && closes?.length >= 120 ? Math.max(...closes.slice(-252).map((x) => x.c)) : 0, under = top ? 1 - closes.at(-1).c / top : 0;
+  if (under >= 0.3) add('fallen', 'Far under its high', `${pc(under)} under its high of the past year. A covered call keeps the rest of a fall and gives away a strong recovery.`, 'bad', 'In tests, covered calls on stocks that had fallen 30% did no better than holding them, and much worse when they recovered');
   const r = reportOf(f, p.expiry, now);
-  if (r) add('report', 'Next report', `${r.sure ? '' : 'Around '}${dayText(r.t)}, ${r.days ? `in ${many(r.days, 'day')}` : 'today'}${r.sure ? '' : ' (not confirmed)'}. ${r.inside ? `Before this option expires.${left < 75 ? ' Short options often drop right after a report, even when you guess the direction right.' : ''}` : 'After this option expires.'}`, r.inside && left < 75 ? 'bad' : '');
+  if (r) add('report', 'Next report', `${r.sure ? '' : 'Around '}${dayText(r.t)}, ${r.days ? `in ${many(r.days, 'day')}` : 'today'}${r.sure ? '' : ' (not confirmed)'}. ${r.inside ? `Before this option expires.${sold ? ' The price can jump past your strike.' : left < 75 ? ' Short options often drop right after a report, even when you guess the direction right.' : ''}` : 'After this option expires.'}`, r.inside && (sold || left < 75) ? 'bad' : '');
   else if (f && !f.fund) add('report', 'Next report', 'No date known yet.');
   if (f?.reports.length) {
     const won = f.reports.filter((x) => x.actual > x.estimate).length, last = f.reports.at(-1), by = last.estimate ? (last.actual - last.estimate) / Math.abs(last.estimate) : 0;
@@ -100,7 +103,7 @@ export function readings(p, { data, iv, closes, versus, vix, coin }, now = Date.
   if (f?.growth != null || f?.margin != null) add('growth', 'Sales and profit', [f.growth != null ? `Sales ${f.growth >= 0 ? 'up' : 'down'} ${pc(f.growth)} in a year` : '', f.margin != null ? (f.margin >= 0 ? `keeps ${pc(f.margin)} of sales as profit` : 'loses money') : ''].filter(Boolean).join(', ').replace(/^./, (x) => x.toUpperCase()) + '.', f.growth < 0 || f.margin < 0 ? 'bad' : f.growth > 0.1 && f.margin > 0 ? 'good' : '');
   if (data && !f) add('problem', 'Company figures', data.problem ? `Couldn't be read: ${data.problem}` : 'None found for this symbol.');
   const d = dearness(iv, closes, coin);
-  if (d) add('price', 'Option price', `${{ dear: 'Expensive', normal: 'About normal', cheap: 'On the cheap side' }[d.level]}: priced for moves of ${pc(d.iv)} a year. It really moved ${pc(d.now)} in the last 3 months${d.year != null ? ` and ${pc(d.year)} in the last year` : ''}.`, d.level === 'dear' ? 'bad' : d.level === 'cheap' ? 'good' : '');
+  if (d) add('price', 'Option price', `${{ dear: 'Expensive', normal: 'About normal', cheap: 'On the cheap side' }[d.level]}${sold && d.level === 'dear' ? ', which is good for a seller' : ''}: priced for moves of ${pc(d.iv)} a year. It really moved ${pc(d.now)} in the last 3 months${d.year != null ? ` and ${pc(d.year)} in the last year` : ''}.`, d.level === 'normal' ? '' : (d.level === 'dear') === sold ? 'good' : 'bad');
   if (data?.peers?.n >= 4) { const b = data.peers; add('peers', 'Its industry', `${b.above} of its ${b.n} biggest rivals are above their 50-day average${b.above / b.n < 0.3 ? ': the whole industry is weak, not only this stock' : b.above / b.n > 0.6 ? ': the industry is doing better than a fallen stock in it' : ''}.`, '', `Above: ${b.up.join(', ') || 'none'}\nBelow: ${b.down.join(', ') || 'none'}`); }
   if (data?.market?.n >= 50) { const b = data.market, s = b.above / b.n; add('market', 'Big US stocks', `${Math.round(s * 100)} of every 100 are above their 50-day average: ${s < 0.3 ? 'most are weak' : s < 0.6 ? 'mixed' : 'most are strong'}.`, '', 'In tests, buying fallen big stocks while most others were weak too did better over 12 months than at other times. 2008 was the exception. Few cases: a hint, not a rule.'); }
   if (versus?.length >= 50) { const c = versus.map((x) => x.c), a = c.slice(-50).reduce((s, x) => s + x, 0) / 50, v = (c.at(-1) / a - 1); add('versus', labelOf(p.versus), `${pc(v)} ${v >= 0 ? 'above' : 'below'} its 50-day average.`); }

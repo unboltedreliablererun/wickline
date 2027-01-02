@@ -5,6 +5,7 @@ import { esc, fixed } from './util.js';
 import { locale } from './i18n.js';
 import { labelOf } from './event-moves.js';
 import { evenAt, isCoin, priceRange, resultAt } from './option-plan.js';
+import { kindOf } from './option-kinds.js';
 
 const DAY = 86400000, STEP = 4; // px of one painted block
 const cash = (v) => { const a = Math.abs(v), d = a >= 1000 ? 0 : 2; return `$${a.toLocaleString(locale, { minimumFractionDigits: d, maximumFractionDigits: d })}`; };
@@ -35,9 +36,12 @@ export class PlanChart {
     new MutationObserver(() => this.draw()).observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme', 'style'] });
   }
 
+  /** A bought option by itself: no shares or cash in it. */
+  get plain() { return ['call', 'put'].includes(kindOf(this.now.p)); }
+
   html(p, price, days, iv) {
     this.now = { p, price, days, iv, range: priceRange(p, price) };
-    return `<div class="pl-chart"><h4>What you would have if you closed it</h4><div class="pl-read" aria-live="polite"></div>
+    return `<div class="pl-chart"><h4>What you would have if you ${this.plain ? 'closed it' : 'closed all of it'}</h4><div class="pl-read" aria-live="polite"></div>
       <div class="pl-plot" tabindex="0" role="application" aria-label="Dates from today to expiry against the price of ${esc(labelOf(p.symbol))}. Use the arrow keys."><canvas></canvas></div>
       <div class="pl-key"><span><i style="background:var(--up)"></i>Makes money</span><span><i style="background:var(--down)"></i>Loses money</span><span><i style="height:2px;vertical-align:3px;background:var(--text-strong)"></i>Break-even on each day</span><span>Stronger color: more</span></div></div>`;
   }
@@ -78,7 +82,7 @@ export class PlanChart {
     if (this.spot && this.spot.id !== p.id) this.spot = null;
     const s = this.spot || this.rest(), day = Math.round(s.x * days), at = lo + s.y * (hi - lo), r = resultAt(p, at, days - day, iv), k = r.gain > 0.005 ? 'up' : r.gain < -0.005 ? 'down' : '', move = (at / price - 1) * 100;
     this.el.querySelector('.pl-read').innerHTML = `<span><b>${esc(day === 0 ? 'Today' : `${dayOfPlan(p, days - day)}${day === days ? ', expiry' : ''}`)}</b></span>
-      <span>${esc(labelOf(p.symbol))} at <b>${cash(at)}</b> (${pct(move)})</span><span class="big ${k}"><b class="${k}">${k === 'up' ? '+' : k ? '−' : ''}${cash(r.gain)}</b> (${pct(r.pct)})</span><span>You would get <b>${cash(r.total)}</b>, ${cash(r.value)} a ${isCoin(p.symbol) ? 'coin' : 'share'}</span>${this.spot ? '' : '<span class="muted">Point at the chart for any date and price</span>'}`;
+      <span>${esc(labelOf(p.symbol))} at <b>${cash(at)}</b> (${pct(move)})</span><span class="big ${k}"><b class="${k}">${k === 'up' ? '+' : k ? '−' : ''}${cash(r.gain)}</b> (${pct(r.pct)})</span><span>${this.plain ? `You would get <b>${cash(r.total)}</b>, ${cash(r.value)} a ${isCoin(p.symbol) ? 'coin' : 'share'}` : `Worth <b>${cash(r.total)}</b> in all, the option ${cash(r.value)} a share`}</span>${this.spot ? '' : '<span class="muted">Point at the chart for any date and price</span>'}`;
     for (const x of plot.querySelectorAll('.cx, .cy, .dot')) x.remove();
     const put = (c, css) => { const i = document.createElement('i'); i.className = c; Object.assign(i.style, css); plot.append(i); };
     if (this.spot) { put('cx', { left: `${s.x * 100}%` }); put('cy', { top: `${(1 - s.y) * 100}%` }); }
@@ -95,7 +99,8 @@ export class PlanChart {
     g.setTransform(dpr, 0, 0, dpr, 0, 0);
     g.fillStyle = color('--panel-2');
     g.fillRect(0, 0, w, h);
-    // Full red at a total loss, full green from three times the money.
+    // Full red at a total loss, full green from three times the money; with shares or cash in it, much less is a lot.
+    const full = this.plain ? [200, 100] : [20, 40];
     for (const [sign, name] of [[1, '--up'], [-1, '--down']]) {
       g.fillStyle = color(name);
       for (let x = 0; x < w; x += STEP) {
@@ -103,7 +108,7 @@ export class PlanChart {
         for (let y = 0; y < h; y += STEP) {
           const r = resultAt(p, hi - ((y + STEP / 2) / h) * (hi - lo), x + STEP >= w ? 0 : left, iv).pct;
           if (Math.sign(r) !== sign) continue;
-          g.globalAlpha = 0.08 + 0.72 * Math.min(1, Math.abs(r) / (sign > 0 ? 200 : 100));
+          g.globalAlpha = 0.08 + 0.72 * Math.min(1, Math.abs(r) / full[sign > 0 ? 0 : 1]);
           g.fillRect(x, y, STEP, STEP);
         }
       }

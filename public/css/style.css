@@ -467,6 +467,13 @@ body[data-full=charts] .cell-tools [data-cell=full] { color: var(--accent-text);
 .pl-signs li { padding: 3px 0; }
 .pl-signs span { color: var(--text); }
 .pl-signs small { color: var(--muted); }
+.pl-wait { margin: 0; padding: 10px 12px; }
+.pl-what { grid-column: 1 / -1; margin: 0; color: var(--text); }
+.pl-what b { color: var(--text-strong); }
+.pl-guide .ev-table td { white-space: normal; text-align: left; vertical-align: top; }
+.pl-guide .ev-table th { text-align: left; }
+.pl-guide > .pr-scroll td:first-child { white-space: nowrap; }
+.pl-guide .pl-tests td { white-space: nowrap; }
 .pl-know { grid-column: 1 / -1; }
 .pl-know h4:not(:first-child) { margin-top: 12px; }
 .pl-know h4 small { color: var(--muted); font-weight: 400; }

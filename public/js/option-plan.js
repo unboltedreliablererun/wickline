@@ -65,11 +65,25 @@ export function sums(p, price, now = Date.now() / 1000) {
   return { cost, share: p.money > 0 ? (cost / p.money) * 100 : null, even, need: price > 0 ? (even / price - 1) * 100 : null, days, iv, chance };
 }
 
-/** What the plan is worth at different prices, halfway and at the end: [{ move, price, half, end }], half and end in % of the cost. */
-export function outcomes(p, price, now = Date.now() / 1000) {
-  const s = sums(p, price, now), iv = s.iv ?? 0.5, pct = (v) => (v / p.premium - 1) * 100;
-  const moves = [...new Set([-40, -20, 0, 20, 40, 60, Math.round(s.need * 10) / 10])].filter((m) => m > -95).sort((a, b) => a - b);
-  return moves.map((move) => { const at = price * (1 + move / 100), o = { type: p.type, strike: p.strike, price: at, iv }; return { move, price: at, half: pct(valueAt({ ...o, days: s.days / 2 })), end: pct(valueAt({ ...o, days: 0 })), even: move === Math.round(s.need * 10) / 10 }; });
+/** What the option is worth with the price at `at` and `left` days to go: { value (per share or coin), total, gain (in $), pct }. */
+export function resultAt(p, at, left, iv) {
+  const value = valueAt({ type: p.type, strike: p.strike, price: at, days: left, iv }), n = sizeOf(p.symbol) * p.count;
+  return { value, total: value * n, gain: (value - p.premium) * n, pct: (value / p.premium - 1) * 100 };
+}
+
+/** The price at which the option is worth what it cost, with `left` days to go; null when no price does it. */
+export function evenAt(p, left, iv) {
+  const worth = (x) => valueAt({ type: p.type, strike: p.strike, price: x, days: left, iv }), call = p.type === 'C';
+  let lo = p.strike / 1000, hi = p.strike * 20;
+  if (call ? worth(hi) < p.premium : worth(lo) < p.premium) return null;
+  for (let i = 0; i < 60; i++) { const m = (lo + hi) / 2; if (worth(m) > p.premium === call) hi = m; else lo = m; }
+  return (lo + hi) / 2;
+}
+
+/** The prices the chart shows: [lowest, highest], with room around the price now, the strike and break-even. */
+export function priceRange(p, price) {
+  const even = p.type === 'C' ? p.strike + p.premium : Math.max(0, p.strike - p.premium), lo = Math.min(price * 0.6, p.strike * 0.85, even * 0.85), hi = Math.max(price * 1.6, p.strike * 1.15, even * 1.25);
+  return [Math.max(0.0001, lo), hi];
 }
 
 /**

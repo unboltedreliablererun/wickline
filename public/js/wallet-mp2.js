@@ -9,6 +9,7 @@ import { apiUrl, dataMode } from './env.js';
 import { downloadFile } from './csv.js';
 import { askConfirm } from './confirm-dialog.js';
 import { pickerHtml } from './wallet.js';
+import { later } from './background-timer.js';
 
 const TERM = 60;       // months until an MP2 account matures
 const FX_MS = 3600000;
@@ -43,7 +44,28 @@ export function cleanMp2(v) {
     if (accounts.some((x) => x.id === id)) id = uid();
     accounts.push({ id, name: String(a.name || 'MP2').slice(0, 40), start: a.start, payout: a.payout === 'yearly' ? 'yearly' : 'stay', paid, years });
   }
-  return { accounts, active: accounts.some((a) => a.id === v.active) ? v.active : accounts[0]?.id || null, cur: CURRENCIES.some(([c]) => c === v.cur) ? v.cur : 'USD', own: good(v.own, 1e6) && v.own > 0 ? v.own : null };
+  return { accounts, active: accounts.some((a) => a.id === v.active) ? v.active : accounts[0]?.id || null, cur: CURRENCIES.some(([c]) => c === v.cur) ? v.cur : 'USD', own: good(v.own, 1e6) && v.own > 0 ? v.own : null, remind: cleanRemind(v.remind) };
+}
+
+/** The yearly reminder to enter the dividend rate: { on, day: 'MM-DD', told: the day it was last said or null }. */
+function cleanRemind(v) {
+  const day = /^(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/.test(v?.day || '') ? v.day : '03-01';
+  return { on: v?.on === true, day, told: /^20\d\d-\d\d-\d\d$/.test(v?.told || '') ? v.told : null };
+}
+const dayKey = (d) => `${ym(d.getFullYear(), d.getMonth() + 1)}-${String(d.getDate()).padStart(2, '0')}`;
+
+/** The accounts that had savings in a year and have no dividend entered for it. */
+export const withoutDividend = (data, year) => data.accounts.filter((a) => !a.years[year] && `${year}-12` >= a.start && `${year}-01` <= maturityOf(a.start) && Object.keys(a.paid).some((k) => k <= `${year}-12`));
+
+/**
+ * The reminder as it stands today: { year (whose rate it is about), missing: [accounts], due, say (time to tell it),
+ * next: 'YYYY-MM-DD' }. From the chosen day on it is due until the rate is in, and told again once a week.
+ */
+export function reminderOf(data, now = new Date()) {
+  const y = now.getFullYear(), today = dayKey(now), from = `${y}-${data.remind.day}`, missing = withoutDividend(data, y - 1), due = today >= from && missing.length > 0, { told } = data.remind;
+  const week = told ? Math.round((Date.parse(today) - Date.parse(told)) / 86400000) >= 7 : true;
+  const ahead = today < from && (missing.length > 0 || !withoutDividend(data, y).length);
+  return { year: y - 1, missing, due, say: data.remind.on && due && (!told || told < from || week), next: due || ahead ? from : `${y + 1}-${data.remind.day}` };
 }
 
 /** The month an account matures: "2024-03" → "2029-03". */
@@ -77,15 +99,42 @@ export function totalsOf(a, thisYear) {
 export class Mp2View {
   constructor(page) {
     this.page = page;
-    this.data = cleanMp2(store.get('mp2', null)) || { accounts: [], active: null, cur: 'USD', own: null };
+    this.data = cleanMp2(store.get('mp2', null)) || { accounts: [], active: null, cur: 'USD', own: null, remind: cleanRemind(null) };
     this.year = new Date().getFullYear();
     this.fx = null; // { cur, rate, t }
     this.edit = false;
     this.say = '';
     page.body.addEventListener('change', (e) => { if (page.account === 'mp2') this.onChange(e); });
+    if (page.tell) later(() => this.check(), 45000);
   }
 
   save() { store.set('mp2', this.data); }
+
+  /** Every half hour: says once a week from the chosen day on that last year's rate is still missing. */
+  check() {
+    const r = reminderOf(this.data);
+    if (r.say) {
+      this.data.remind.told = dayKey(new Date());
+      this.save();
+      this.page.tell('MP2 dividend', `Time to enter your MP2 dividend rate for ${r.year}${r.missing.length < this.data.accounts.length ? ` (${r.missing.map((a) => a.name).join(', ')})` : ''}. Open Wallet > MP2.`, () => this.goTo(r));
+    }
+    later(() => this.check(), 30 * 60000);
+  }
+
+  /** Opens the page at the year a reminder is about. */
+  goTo(r) {
+    this.data.active = r.missing[0]?.id || this.data.active;
+    this.year = r.year;
+    this.edit = false;
+    this.page.openAt('mp2');
+    this.page.body.querySelector('[data-mp="rate"]')?.focus();
+  }
+
+  remindText() {
+    const r = reminderOf(this.data), say = (d) => new Date(`${d}T12:00:00`).toLocaleDateString(locale, { day: 'numeric', month: 'long', year: 'numeric' });
+    if (r.due) return `<b>${r.year}'s dividend isn't entered yet.</b> <button type="button" class="btn-ghost" data-do="mp-due">Enter it</button>`;
+    return this.data.remind.on ? `Next: ${esc(say(r.next))}, for ${Number(r.next.slice(0, 4)) - 1}'s rate. Said again every week until it's in.` : 'Off';
+  }
 
   get account() { return this.data.accounts.find((a) => a.id === this.data.active) || null; }
 
@@ -110,6 +159,7 @@ export class Mp2View {
   // --- what the user does -----------------------------------------------------------------------
   async act(what, el) {
     const now = new Date();
+    if (what === 'mp-due') { this.goTo(reminderOf(this.data)); return; }
     if (what === 'mp-prev' || what === 'mp-next') this.year += what === 'mp-next' ? 1 : -1;
     else if (what === 'mp-pick') { this.data.active = el.dataset.id; this.year = now.getFullYear(); this.edit = false; this.save(); } else if (what === 'mp-add') {
       const a = { id: uid(), name: this.data.accounts.length ? `MP2 no. ${this.data.accounts.length + 1}` : 'My MP2', start: ym(now.getFullYear(), now.getMonth() + 1), payout: 'stay', paid: {}, years: {} };
@@ -152,6 +202,14 @@ export class Mp2View {
   onChange(e) {
     const el = e.target, a = this.account, d = el.dataset;
     if (el.id === 'mp-file') { this.restore(el); return; }
+    if (d.mp === 'remind' || d.mp === 'remind-day') {
+      if (d.mp === 'remind') this.data.remind.on = el.checked;
+      else if (/^\d{4}-\d\d-\d\d$/.test(el.value)) { this.data.remind.day = el.value.slice(5); this.data.remind.on = true; }
+      this.data.remind.told = null;
+      this.save();
+      this.page.paint();
+      return;
+    }
     if (d.mp === 'cur') { this.data.cur = el.value; this.data.own = null; this.save(); this.page.paint(); this.load(); return; }
     if (d.mp === 'own') { const v = amountOf(el.value); if (v !== undefined) this.data.own = v || null; el.value = this.data.own ?? ''; } else if (!a) return;
     else if (d.mp === 'name') { a.name = el.value.trim().slice(0, 40) || 'MP2'; el.value = a.name; } else if (d.mp === 'start') { if (YM.test(el.value)) a.start = el.value; this.save(); this.page.paint(); return; } else if (d.mp === 'payout') a.payout = el.value === 'yearly' ? 'yearly' : 'stay';
@@ -211,7 +269,8 @@ export class Mp2View {
         <div class="mp-row"><span>Fill the empty months with ₱</span><input class="field" id="mp-fill" inputmode="decimal" autocomplete="off" aria-label="Amount for the empty months"><button type="button" class="btn-ghost" data-do="mp-fill">Fill</button><span id="mp-say" role="status" class="muted">${esc(this.say)}</span></div>
         <h4 style="margin-top: 16px">Dividend for ${this.year}</h4>
         <div class="mp-row"><label><span>Rate</span><input class="field" inputmode="decimal" autocomplete="off" data-mp="rate" value="${y.rate ?? ''}"><span>%</span></label><span id="mp-estimate" class="muted"></span></div>
-        <div class="mp-row"><label><span>Exact amount credited ₱</span><input class="field" style="width: 130px" type="${type}" inputmode="decimal" autocomplete="off" data-mp="amount" value="${esc(this.show(y.amount))}"></label><span class="muted">Used instead of the estimate</span></div></div>
+        <div class="mp-row"><label><span>Exact amount credited ₱</span><input class="field" style="width: 130px" type="${type}" inputmode="decimal" autocomplete="off" data-mp="amount" value="${esc(this.show(y.amount))}"></label><span class="muted">Used instead of the estimate</span></div>
+        <div class="mp-row"><label><input type="checkbox" data-mp="remind"${this.data.remind.on ? ' checked' : ''}><span>Remind me every year on</span></label><input class="field" style="width: 140px" type="date" data-mp="remind-day" aria-label="Day of the reminder" value="${reminderOf(this.data).next}"><span id="mp-remind" class="muted">${this.remindText()}</span></div></div>
         <div class="wa-side"><h4>Year by year</h4><div id="mp-years"></div></div></div>
       <div class="mp-row" style="margin-top: 18px"><label><span>Also show in</span><select class="select" data-mp="cur">${CURRENCIES.map(([c, n]) => `<option value="${c}"${c === this.data.cur ? ' selected' : ''}>${n}</option>`).join('')}</select></label>
         <label><span>My own rate: 1 ${this.data.cur} = ₱</span><input class="field" inputmode="decimal" autocomplete="off" data-mp="own" placeholder="today's" value="${this.data.own ?? ''}"></label></div>
@@ -235,6 +294,7 @@ export class Mp2View {
       + p.tile(`In ${this.data.cur}`, foreign(all.value), fx ? `1 ${this.data.cur} = ₱${formatNumber(fx, fx < 5 ? 4 : 2)}${this.data.own ? ', your rate' : ''}` : 'No exchange rate yet: enter one below')
       + p.tile(left ? 'Matures' : 'Matured', when, left ? `${left} ${left === 1 ? 'month' : 'months'} to go` : 'You can withdraw or reinvest');
     const r = rows.find((x) => x.year === this.year);
+    q('mp-remind').innerHTML = this.remindText();
     q('mp-estimate').textContent = r?.estimate != null ? `About ${p.usd(r.estimate)}` : 'Enter the year\'s rate for an estimate';
     q('mp-years').innerHTML = `<table class="wa-table"><thead><tr><th>Year</th><th>Paid in</th><th>Dividend</th><th>${a.payout === 'yearly' ? 'Savings' : 'Balance'}</th></tr></thead><tbody>${rows.map((x) => `<tr><td><b>${x.year}</b></td><td>${p.usd(x.paid)}</td>
       <td>${x.dividend ? `<span class="wa-gain">${p.usd(x.dividend, true)}</span>` : '<small>—</small>'}${x.dividend ? `<br><small>${[x.rate != null ? `${fixed(x.rate, 2)}%` : '', x.exact ? '' : 'estimate'].filter(Boolean).join(', ')}</small>` : ''}</td><td><b>${p.usd(x.closing)}</b></td></tr>`).join('')}</tbody></table>`;

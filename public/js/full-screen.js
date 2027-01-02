@@ -1,16 +1,18 @@
 // Every panel, the side panel and the charts can fill the window, and the charts can be closed to give the panels
 // their room. One thing is full at a time; opening another panel, picking a symbol or Esc ends it. Not remembered:
-// the app always starts with everything in its place. (The trading bot has its own button for this, bot.js.)
+// the app always starts with everything in its place. Closed charts take what only works on them along: the drawing
+// tools and their buttons in the bars at the top and bottom (style.css, charts-off). (The trading bot has its own button for this, bot.js.)
 
 const ICON = (d) => `<svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path d="${d}" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
 export const GROW = ICON('M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5');
 export const SHRINK = ICON('M9 4v5H4M15 4v5h5M9 20v-5H4M15 20v-5h5');
+const CHARTS = '<svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="M7 4v3m0 8v4M5 7h4v8H5zM16 5v4m0 6v4M14 9h4v6h-4z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>';
 const fit = () => dispatchEvent(new Event('resize'));
 
 export class FullScreen {
-  /** charts: their element; side: the side panel; closeSide(): hides it. */
-  constructor({ charts, side, closeSide }) {
-    Object.assign(this, { charts, side });
+  /** charts: their element; side: the side panel; closeSide(): hides it; before: the top bar's button that the charts' own goes in front of; changed(): the charts were closed or shown. */
+  constructor({ charts, side, closeSide, before, changed }) {
+    Object.assign(this, { charts, side, changed });
     this.full = null;
     this.workspace = charts.parentElement;
     for (const el of this.workspace.querySelectorAll(':scope > .editor:not(#bot-panel)')) {
@@ -30,6 +32,10 @@ export class FullScreen {
     this.back.hidden = true;
     this.back.querySelector('button').addEventListener('click', () => this.closeCharts(false));
     charts.before(this.back);
+    this.toggler = Object.assign(document.createElement('button'), { type: 'button', id: 'charts-btn', className: 'tb-btn' });
+    this.toggler.addEventListener('click', () => this.closeCharts(!document.body.classList.contains('charts-off')));
+    before.before(this.toggler);
+    this.paintToggler(false);
     // A panel that is opened while something else is full has to be seen; one that closes can't stay full.
     this.seen = new MutationObserver((list) => {
       for (const { target: el } of list) {
@@ -81,11 +87,20 @@ export class FullScreen {
     return true;
   }
 
+  paintToggler(off) {
+    const b = this.toggler;
+    b.innerHTML = `${CHARTS}<span>${off ? 'Show charts' : 'Hide charts'}</span>`;
+    b.title = off ? 'Show the charts and their tools' : 'Hide the charts and their tools, for more room for the panels';
+    b.setAttribute('aria-label', b.title);
+  }
+
   closeCharts(on) {
     if (on && this.full === this.charts) this.leave();
     document.body.classList.toggle('charts-off', on);
     this.back.hidden = !on;
+    this.paintToggler(on);
     fit();
+    this.changed();
   }
 
   /** A symbol was picked in a panel: its chart has to be seen. */

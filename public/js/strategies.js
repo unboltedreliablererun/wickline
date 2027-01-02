@@ -3,6 +3,62 @@
 
 export const MORE_STRATEGIES = [
   {
+    label: 'WaveTrend + EMA 200',
+    code: `// WaveTrend is a well-known community indicator (LazyBear's on TradingView; also in Wickline's community list):
+// how far the price is from its average, compared with how far it usually is. This trades its crosses with its own
+// signal line, but only in the direction of the 200 EMA. Written from the formula.
+// In the tests it did best on 4H with only the largest coins. Without the 200 EMA it earned next to nothing.
+strategy('WaveTrend + EMA 200', { commission: 0.1 });
+
+const channel = input('Channel length', 10, { min: 1 });
+const average = input('Average length', 21, { min: 1 });
+const signalLength = input('Signal length', 4, { min: 1 });
+const emaLength = input('Trend EMA', 200, { min: 2 });
+const shorts = input('Also go short', true);
+
+const mid = ta.ema(hlc3, channel);
+const usual = ta.ema(hlc3.map((p, i) => Math.abs(p - mid[i])), channel);
+const wave = ta.ema(hlc3.map((p, i) => (usual[i] ? (p - mid[i]) / (0.015 * usual[i]) : 0)), average);
+const signal = ta.sma(wave, signalLength);
+const trend = ta.ema(close, emaLength);
+plot(trend, { title: 'Trend EMA', color: '#FFB300', width: 2 });
+
+// 1: wave above its signal in an uptrend, -1: below it in a downtrend, 0: out.
+const side = wave.map((w, i) => (w > signal[i] && close[i] > trend[i] ? 1 : w < signal[i] && close[i] < trend[i] ? -1 : 0));
+strategy.entry('Long', 'long', side.map((s, i) => s === 1 && i > 0 && side[i - 1] !== 1));
+if (shorts) strategy.entry('Short', 'short', side.map((s, i) => s === -1 && i > 0 && side[i - 1] !== -1));
+strategy.close('Long', side.map((s, i) => s !== 1 && side[i - 1] === 1));
+strategy.close('Short', side.map((s, i) => s !== -1 && side[i - 1] === -1));
+`,
+  },
+  {
+    label: 'Triple Supertrend + EMA 200',
+    code: `// Three Supertrends, fast to slow, have to agree, and the price has to be on the same side of the 200 EMA.
+// It leaves as soon as two of the three have turned: losers stay small, and a few long moves pay for them.
+// In the tests it did best on 4H with only the largest coins.
+strategy('Triple Supertrend + EMA 200', { commission: 0.1 });
+
+const fast = input('Fast factor', 1, { min: 0.5, step: 0.5 });
+const middle = input('Middle factor', 2, { min: 0.5, step: 0.5 });
+const slow = input('Slow factor', 3, { min: 0.5, step: 0.5 });
+const atrLength = input('ATR length of the fast one (the others: +1, +2)', 10, { min: 1 });
+const emaLength = input('Trend EMA', 200, { min: 2 });
+const shorts = input('Also go short', true);
+
+const a = ta.supertrend(fast, atrLength), b = ta.supertrend(middle, atrLength + 1), c = ta.supertrend(slow, atrLength + 2);
+const trend = ta.ema(close, emaLength);
+for (const [s, title] of [[a, 'Fast'], [b, 'Middle'], [c, 'Slow']]) plot(s.value, { title: 'Supertrend ' + title, color: s.direction.map((d) => (d === 1 ? '#34B886' : '#EC5246')) });
+plot(trend, { title: 'Trend EMA', color: '#FFB300', width: 2 });
+
+// 3: all up, -3: all down. Only the candle on which the last one joins opens a trade.
+const sum = a.direction.map((d, i) => d + b.direction[i] + c.direction[i]);
+strategy.entry('Long', 'long', sum.map((v, i) => v === 3 && sum[i - 1] !== 3 && close[i] > trend[i]));
+if (shorts) strategy.entry('Short', 'short', sum.map((v, i) => v === -3 && sum[i - 1] !== -3 && close[i] < trend[i]));
+strategy.close('Long', sum.map((v) => v <= -1));
+strategy.close('Short', sum.map((v) => v >= 1));
+`,
+  },
+  {
     label: 'EMA 9/21 Both Ways',
     code: `// The best known pair of averages: long while the fast one is above the slow one, short while it is below.
 // Many trades and many small losses in quiet markets; it lives off the long moves.

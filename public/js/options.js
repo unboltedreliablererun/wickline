@@ -10,6 +10,7 @@ import { $, esc, numberFormat, store, fixed } from './util.js';
 import { t, locale } from './i18n.js';
 import { appZone, instantText } from './time-display.js';
 import { isFormula } from './formula.js';
+import { OptionPlans } from './option-plans.js';
 
 const CONTRACT = /^YAHOO:([A-Z][A-Z0-9.]{0,6}?)(\d{6})([CP])(\d{8})$/;
 // Option roots that aren't the underlying's ticker: index options (weeklies too) and share classes.
@@ -156,7 +157,7 @@ const cell = (c, k) => {
 };
 
 export class OptionsPanel {
-  constructor({ onPick, getActiveSymbol }) {
+  constructor({ onPick, getActiveSymbol, tell = null }) {
     this.onPick = onPick;
     this.getActiveSymbol = getActiveSymbol;
     this.el = $('#options');
@@ -173,6 +174,19 @@ export class OptionsPanel {
     this.tip.className = 'hm-tip op-tip';
     this.tip.hidden = true;
     document.body.append(this.tip);
+
+    // "My plans" has a body of its own, next to the chain.
+    const planBody = document.createElement('div');
+    planBody.className = 'ev-body';
+    planBody.hidden = true;
+    this.body.after(planBody);
+    this.plans = new OptionPlans({ body: planBody, onPick, tell, symbol: () => this.symbol || this.getActiveSymbol?.() });
+    this.tabs = document.createElement('div');
+    this.tabs.className = 'st-tabs';
+    this.tabs.setAttribute('role', 'tablist');
+    this.tabs.innerHTML = '<button role="tab" data-optab="chain">Chain</button><button role="tab" data-optab="plans" title="Options you think of buying, or have bought: what they need, and the signs to wait for">My plans</button>';
+    this.el.querySelector('.ed-title').after(this.tabs);
+    this.tabs.addEventListener('click', (e) => { const b = e.target.closest('[data-optab]'); if (b) this.showTab(b.dataset.optab); });
 
     this.el.querySelector('#op-close').addEventListener('click', () => this.close());
     this.el.addEventListener('click', (e) => this.onClick(e));
@@ -250,9 +264,22 @@ export class OptionsPanel {
         <span>${t('opt.desktopHelp')}</span></div>`;
       return;
     }
+    this.showTab();
     const sym = this.underlyingOf(this.getActiveSymbol?.());
     if (sym !== this.symbol) this.setSymbol(sym);
     else { if (!this.data) this.showLoading(); this.load(); }
+  }
+
+  showTab(tab = this.tab || 'chain') {
+    this.tab = tab;
+    const plans = tab === 'plans';
+    for (const b of this.tabs.children) { const on = b.dataset.optab === tab; b.classList.toggle('on', on); b.setAttribute('aria-selected', String(on)); }
+    this.body.hidden = plans;
+    this.plans.body.hidden = !plans;
+    for (const id of ['#op-symbol', '#op-tools', '#op-src']) $(id).hidden = plans;
+    this.closeMenu();
+    if (plans) this.plans.show();
+    else { this.plans.hide(); this.drawOi(); }
   }
 
   /**
@@ -429,6 +456,7 @@ export class OptionsPanel {
   }
 
   onClick(e) {
+    if (e.target.closest('.ev-body')) return; // option-plans.js
     if (e.target.closest('[data-op-retry]')) { this.showLoading(); this.load(); return; }
     if (e.target.closest('.op-exp-btn')) { if (this.menu.hidden) this.openMenu(); else this.closeMenu(); return; }
     const pick = e.target.closest('[data-op-chart]');

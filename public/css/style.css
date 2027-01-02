@@ -448,6 +448,27 @@ body[data-full=side] { grid-template-areas: "top" "wl"; }
 body[data-full=side] .watchlist { position: static; width: auto; box-shadow: none; }
 body[data-full=charts] .cell-tools [data-cell=full] { color: var(--accent-text); }
 
+/* Options, "My plans" (option-plans.js) */
+#options [hidden] { display: none; }
+.pl-list { flex: 1; min-height: 0; overflow: auto; border-top: 1px solid var(--border); }
+.pl-card { border-bottom: 6px solid var(--panel-2); }
+.pl-head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; padding: 8px 12px; border-bottom: 1px solid var(--border); font-size: 13px; }
+.pl-more { display: grid; grid-template-columns: repeat(auto-fit, minmax(270px, 1fr)); gap: 12px 24px; padding: 10px 12px 14px; }
+.pl-more h4 { margin: 0 0 6px; color: var(--text-strong); font-size: 12px; }
+.pl-more p { margin: 0 0 6px; }
+.pl-signs { margin: 0; padding: 0; list-style: none; }
+.pl-signs li { padding: 3px 0; }
+.pl-signs span { color: var(--text); }
+.pl-signs small, .pl-table small { color: var(--muted); }
+.pl-table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+.pl-table :is(th, td) { padding: 3px 6px; text-align: right; }
+.pl-table :is(th, td):first-child { padding-left: 0; text-align: left; }
+.pl-table th { color: var(--muted); font-weight: 500; }
+.pl-table .even td { background: var(--panel-2); }
+.ev-form .pl-check { display: flex; align-items: center; gap: 5px; }
+.ev-form .pl-check input { width: auto; height: auto; }
+.ev-form .pl-check label { display: inline; color: var(--text); }
+
 /* Script editor */
 .editor {
   position: relative; flex: none; height: 300px; min-height: 160px;

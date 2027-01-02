@@ -22,6 +22,7 @@ import { HEATMAP_MARKETS, heatmapMarket, marketStocks } from './lib/heatmap-mark
 import { vciBars, vciGranularity, vciListing, vciMeta, vciQuotes, VCI_TZ_OFFSET, VCI_CHART_HOSTS, VCI_SITE_ORIGIN, fetchVciChartHosts } from './lib/vci.mjs';
 import { metalFutures } from './lib/search-aliases.mjs';
 import { optionsQuery, optionsBody } from './lib/options.mjs';
+import { stockFacts } from './lib/stock-facts.mjs';
 import { communityFile, isCommunityPath } from './lib/community.mjs';
 import { envProxy, onServerProxyChange, setServerProxy } from './lib/proxy.mjs';
 import { parseTf, yahooPlan, basePlan, aggregateSessions, sessionStart, overnightStart } from './public/js/timeframes.js';
@@ -896,6 +897,9 @@ async function yahooQuoteBatch(symbols, retry = true) {
   return (await r.json()).quoteResponse?.result || [];
 }
 
+// A stock's company for the option plans (lib/stock-facts.mjs): reports, cash and debt, and how its industry does.
+const factsOf = stockFacts({ getYahooSession, quotes: (s) => yahooQuoteBatch(s), list: async () => (await loadUniverse('us-stocks')).rows, UA });
+
 const chunks = (arr, n) => Array.from({ length: Math.ceil(arr.length / n) }, (_, i) => arr.slice(i * n, i * n + n));
 async function mapLimit(items, limit, fn) {
   let i = 0;
@@ -1580,6 +1584,11 @@ async function handleApi(url, req, res, mcp) {
       const body = await optionsBody(q, { getYahooSession }); // gzipped JSON, cached per fetched chain
       res.writeHead(200, { 'Content-Type': MIME['.json'], 'Content-Encoding': 'gzip', 'Cache-Control': 'no-store', ...CORS });
       return res.end(body);
+    }
+    if (url.pathname === '/api/stock/facts') {
+      const symbol = (p.get('symbol') || '').toUpperCase();
+      if (!/^[A-Z0-9][A-Z0-9.-]{0,14}$/.test(symbol)) return sendJson(res, 400, { error: 'symbol required' });
+      return sendJson(res, 200, await factsOf(symbol));
     }
     if (url.pathname === '/api/news') {
       const symbol = (p.get('symbol') || '').trim().toUpperCase();

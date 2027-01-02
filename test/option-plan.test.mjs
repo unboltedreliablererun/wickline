@@ -45,11 +45,11 @@ test('how often it moved that much before', () => {
 });
 
 test('the signs, and one alert each time', () => {
-  const fall = [...Array(60).fill(200), ...Array.from({ length: 40 }, (_, i) => 200 - i * 2)], ok = (p, c, v) => Object.fromEntries(signs(p, days(c), v && days(v)).map((x) => [x.id, x.ok]));
-  assert.deepEqual(ok(plan(), fall, fall), { low: true, m50: false, versus: false, jump: true, cost: false });
+  const fall = [...Array(60).fill(200), ...Array.from({ length: 40 }, (_, i) => 200 - i * 2)], ok = (p, c) => Object.fromEntries(signs(p, days(c)).map((x) => [x.id, x.ok]));
+  assert.deepEqual(ok(plan(), fall), { low: true, m50: false, jump: true, cost: false });
   const good = [...Array(60).fill(120), ...Array.from({ length: 40 }, (_, i) => 120 + i)], cheap = plan({ money: 40000 });
-  assert.deepEqual(ok(cheap, good, good), { low: true, m50: true, versus: true, jump: true, cost: true }); assert.equal(ok(cheap, [...good, 180, 170], good).jump, false); assert.equal(ok(cheap, good, null).versus, null);
-  const p = { ...cheap, alert: true }; assert.equal(alertOf(p, signs(p, days(good), days(good))).key, 'signs'); assert.equal(alertOf(p, signs(p, days(fall), days(good))).key, ''); assert.equal(alertOf({ ...p, alert: false }, []), null);
+  assert.deepEqual(ok(cheap, good), { low: true, m50: true, jump: true, cost: true }); assert.equal(ok(cheap, [...good, 180, 170]).jump, false);
+  const p = { ...cheap, alert: true }; assert.equal(alertOf(p, signs(p, days(good))).key, 'signs'); assert.equal(alertOf(p, signs(p, days(fall))).key, ''); assert.equal(alertOf({ ...p, alert: false }, []), null);
   const b = { ...p, bought: true }; assert.equal(alertOf(b, [], 41).key, 'gain'); assert.equal(alertOf(b, [], 9).key, 'loss'); assert.equal(alertOf(b, [], 25).key, ''); assert.equal(alertOf(b, [], null), null);
   assert.equal(lowOf(days([50, ...Array(60).fill(90), 80])), 80);
 });

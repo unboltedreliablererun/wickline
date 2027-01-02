@@ -16,7 +16,7 @@ export const NEWS_KINDS = [
   ['earnings', 'Earnings or guidance', /\b(earnings|quarterly results|results|revenue|guidance|outlook|forecasts?|profit warning|eps|beats? (?:estimates|expectations)|misses (?:estimates|expectations))\b/i],
   ['rating', 'Analyst rating', /\b(upgrad\w*|downgrad\w*|price target|initiates? coverage|overweight|underweight|outperform|underperform|(?:buy|sell|hold) rating)\b/i],
 ];
-const LISTICLE = /\b(should you|is it time|stocks? to (?:buy|watch)|best .{0,20}stocks?|millionaire|here'?s (?:why|what|how)|prediction|could (?:soar|make)|ahead of|what to expect|preview|\d+ (?:stocks|reasons|things))\b/i;
+export const LISTICLE = /\b(should you|is it time|stocks? to (?:buy|watch)|best .{0,20}stocks?|millionaire|here'?s (?:why|what|how)|prediction|could (?:soar|make)|ahead of|what to expect|preview|\d+ (?:stocks|reasons|things))\b/i;
 export const kindOf = (title) => (LISTICLE.test(title) ? null : NEWS_KINDS.find(([, , re]) => re.test(title)) || null);
 
 const DULL = new Set('the inc corp corporation company co group holdings holding international global united american national first general new advanced applied'.split(' '));

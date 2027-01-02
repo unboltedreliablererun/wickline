@@ -5,13 +5,15 @@
 // the next open (`next`) is what the bot does now, so the bot trades what the Strategy tester shows. The bot only
 // joins trades that start while it runs, unless "join" is on, and leaves when the strategy has left.
 
+import { trimLog } from './bot-log.js';
+
 export const BOT_DEFAULTS = Object.freeze({
   strategy: 'Supertrend + ADX', tf: '4h', source: 'volume', top: 100, btc: 'strong', coins: ['BTC', 'ETH', 'BNB', 'SOL', 'XRP', 'DOGE', 'ADA', 'AVAX', 'LINK', 'LTC', 'BCH', 'DOT', 'TRX', 'ETC', 'XLM'].map((c) => `${c}USDT`),
   balance: 1000, size: 5, leverage: 1, max: 20, safety: 25, target: 0, dayLoss: 10, floor: 0, order: 'list', shorts: true, join: false,
 });
 export const FRAMES = Object.freeze({ '15m': 900, '1h': 3600, '4h': 14400, '1d': 86400 });
 export const COST = Object.freeze({ commission: 0.05, slippage: 0.05 }); // % per fill: Binance futures' ordinary taker fee, and a little lost on the price
-const MAX_TRADES = 1000, MAX_LOG = 200, MAX_POINTS = 4000, MAX_JOURNAL = 5000, MAX_RUNS = 500, LATE = 0.25; // a month is about 2,900 points
+const MAX_TRADES = 1000, LOG = { important: 200, other: 100, newest: true }, MAX_POINTS = 4000, MAX_JOURNAL = 5000, MAX_RUNS = 500, LATE = 0.25; // a month is about 2,900 points
 /** Where the coins come from: an own list, or the Screener's coins, read again at every candle. */
 export const SOURCES = Object.freeze({ volume: 'Most traded (Screener)', gainers: 'Top gainers, 24h (Screener)', all: 'All coins (Screener)', list: 'My own list' });
 /** Leaves out trades against Bitcoin's trend: the most its price may be on the wrong side of its 200-candle average, %. */
@@ -100,7 +102,7 @@ export class BotEngine {
   /** A row of the journal. */
   note(text, kind, more = {}) { this.journal.push({ t: this.now(), kind, text, ...more }); if (this.journal.length > MAX_JOURNAL) this.journal.splice(0, this.journal.length - MAX_JOURNAL); this.noted = true; }
 
-  say(text, kind = 'info', more) { this.note(text, kind, more); this.state.log.unshift({ t: this.now(), text, kind, ...(more?.symbol ? { symbol: more.symbol } : {}) }); this.state.log.length = Math.min(this.state.log.length, MAX_LOG); this.onEvent({ kind: 'log', text, tone: kind, symbol: more?.symbol }); }
+  say(text, kind = 'info', more) { this.note(text, kind, more); this.state.log.unshift({ t: this.now(), text, kind, ...(more?.symbol ? { symbol: more.symbol } : {}) }); trimLog(this.state.log, LOG); this.onEvent({ kind: 'log', text, tone: kind, symbol: more?.symbol }); }
 
   /** The last closed candle's start; a few seconds are left for Binance to finish it. */
   get due() { const f = this.frame; return (Math.floor((this.now() / 1000 - 3) / f) - 1) * f; }

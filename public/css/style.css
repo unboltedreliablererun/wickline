@@ -305,7 +305,7 @@ body[data-resizing] .cell { pointer-events: none; }
 .cell.scale-left .cell-tools { right: 10px; }
 .to-latest:hover { opacity: 1; background: var(--accent-soft); color: var(--accent-text); }
 .cell-tools {
-  position: absolute; top: 6px; right: 74px; z-index: 5;
+  position: absolute; top: 6px; right: 74px; z-index: 11; /* above the loading and error covers */
   display: flex; gap: 2px; padding: 2px;
   background: var(--hover); border-radius: var(--radius);
   opacity: 0; transition: opacity 0.12s;
@@ -431,6 +431,22 @@ body.popout .hide-popout { display: none; }
 .error-card span { color: var(--muted); }
 .error-actions { display: flex; gap: 8px; flex-wrap: wrap; justify-content: center; }
 .status-mode.warn { color: #F7A600; }
+
+/* One thing fills the window, or the charts are closed (full-screen.js). The top bar stays. */
+.fs-btn { flex: none; }
+.side-size { display: flex; align-items: center; margin-left: auto; padding-right: 4px; }
+.side-tabs .side-size button { flex: none; width: 28px; height: 28px; padding: 0; border: 0; }
+.charts-back { display: flex; flex: none; align-items: center; gap: 12px; height: 36px; padding: 0 12px; color: var(--muted); border-bottom: 1px solid var(--border); }
+.charts-back[hidden] { display: none; }
+.charts-back button { height: 26px; padding: 0 10px; }
+body.charts-off .charts { display: none; }
+body.charts-off .workspace > .editor:not([hidden]), .workspace > .editor.is-full { flex: 1; height: auto !important; max-height: none; }
+body.charts-off .ed-resize, .is-full > .ed-resize { display: none; }
+body[data-full] { grid-template: 48px minmax(0, 1fr) / minmax(0, 1fr); grid-template-areas: "top" "chart"; }
+body[data-full] :is(.toolbar, .statusbar, .charts-back), body[data-full] .workspace > :not(.is-full), body[data-full] .watchlist:not(.is-full), body[data-full=side] .workspace { display: none; }
+body[data-full=side] { grid-template-areas: "top" "wl"; }
+body[data-full=side] .watchlist { position: static; width: auto; box-shadow: none; }
+body[data-full=charts] .cell-tools [data-cell=full] { color: var(--accent-text); }
 
 /* Script editor */
 .editor {

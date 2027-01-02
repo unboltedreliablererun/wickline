@@ -6,6 +6,7 @@ import { apiUrl } from './env.js';
 import { esc, store, uid, fixed, copyText } from './util.js';
 import { locale } from './i18n.js';
 import { askConfirm } from './confirm-dialog.js';
+import { EventFinder } from './event-finder.js';
 import { TYPES, SPANS, SYMBOLS, STARTERS, closesOf, movesAfter, typical, bigMoves, toSymbol, labelOf, cleanLog, isDate, dayOf } from './event-moves.js';
 
 const KEEP_MS = 30 * 60000;
@@ -21,10 +22,12 @@ export class EventLog {
   constructor({ body, onPick }) {
     this.body = body;
     this.onPick = onPick;
+    this.extra = new Set(); // symbols only the finder watches
     this.prices = new Map(); // symbol → { t, closes } or { t, error }
     this.view = { type: '', span: 'w1' };
     this.open = null; // the event whose details are shown
     this.form = null; // the event being added or changed
+    this.finder = new EventFinder(this);
     body.addEventListener('click', (e) => this.onClick(e));
     body.addEventListener('change', (e) => this.onChange(e));
     body.addEventListener('submit', (e) => { e.preventDefault(); if (e.target.matches('.ev-form')) this.saveForm(e.target); else this.addSymbol(e.target); });
@@ -47,11 +50,14 @@ export class EventLog {
   /** Every symbol whose prices are needed: the columns, and those of single events. */
   get wanted() { return [...new Set([...this.log.symbols, ...this.log.items.map((e) => e.symbol).filter(Boolean)])]; }
 
-  async load() {
-    if (this.loading) { this.again = true; return; }
+  /** Reads the prices that are missing or old, two symbols at a time. */
+  async load(more = null) {
+    if (more) for (const s of more) this.extra.add(s);
+    if (this.loading) { this.again = true; await this.loaded; return; }
+    let done; this.loaded = new Promise((ok) => { done = ok; });
     this.loading = true;
     try {
-      const list = this.wanted.filter((s) => { const p = this.prices.get(s); return !p || p.t < Date.now() - (p.error ? 60000 : KEEP_MS); });
+      const list = [...new Set([...this.wanted, ...this.extra])].filter((s) => { const p = this.prices.get(s); return !p || p.t < Date.now() - (p.error ? 60000 : KEEP_MS); });
       const next = async () => {
         for (let s = list.shift(); s; s = list.shift()) {
           try {
@@ -65,8 +71,8 @@ export class EventLog {
         }
       };
       await Promise.all([next(), next()]);
-    } finally { this.loading = false; }
-    if (this.again) { this.again = false; this.load(); }
+    } finally { this.loading = false; done(); }
+    if (this.again) { this.again = false; await this.load(); }
   }
 
   moves(e, s) { const p = this.prices.get(s); return p?.closes ? movesAfter(p.closes, s, e) : null; }
@@ -85,6 +91,7 @@ export class EventLog {
     if (v.symbol.trim() && !symbol) return say('That symbol can\'t be read. Use a ticker, such as NVDA or BTC.');
     if (v.link.trim() && !/^https?:\/\//.test(v.link.trim())) return say('The link has to start with https://');
     const at = v.time ? new Date(`${v.date}T${v.time}`) : null;
+    // Changed by hand: from then on the reader's own.
     const e = { id: this.form.id || uid(), name, type: v.type, date: at ? at.toISOString().slice(0, 10) : v.date, t: at ? at.getTime() / 1000 : null, note: v.note.trim(), link: v.link.trim(), symbol };
     const i = this.log.items.findIndex((x) => x.id === e.id);
     if (i < 0) this.log.items.push(e); else this.log.items[i] = e;
@@ -107,7 +114,18 @@ export class EventLog {
     this.load();
   }
 
-  onChange(e) { if (e.target.dataset.ev === 'type') { this.view.type = e.target.value; this.render(); } }
+  /** Takes events out; those the app found don't come back. */
+  forget(ids) {
+    const out = new Set(ids);
+    this.log.gone = [...(this.log.gone || []), ...ids.filter((id) => id.startsWith('auto-'))].slice(-1000);
+    this.log.items = this.log.items.filter((x) => !out.has(x.id));
+    this.save();
+  }
+
+  onChange(e) {
+    if (e.target.dataset.ev === 'auto') { this.finder.setOn(e.target.checked); return; }
+    if (e.target.dataset.ev === 'type') { this.view.type = e.target.value; this.render(); }
+  }
 
   async onClick(e) {
     const b = e.target.closest('[data-do]'), d = b?.dataset;
@@ -116,12 +134,13 @@ export class EventLog {
     if (d.do === 'span') { this.view.span = d.span; this.render(); }
     if (d.do === 'add') this.add();
     if (d.do === 'big') this.add({ date: d.date, symbol: d.symbol, type: 'other' });
+    if (d.do === 'find') this.finder.run(true);
     if (d.do === 'cancel') { this.form = null; this.render(); }
     if (d.do === 'edit' && ev) this.add(ev);
     if (d.do === 'chart') this.onPick(`YAHOO:${d.symbol}`);
     if (d.do === 'drop' && this.log.symbols.length > 1) { this.log.symbols = this.log.symbols.filter((s) => s !== d.symbol); this.save(); this.render(); }
     if (d.do === 'copy') { if (await copyText(this.table(), b)) { b.textContent = 'Copied'; setTimeout(() => { if (b.isConnected) b.textContent = 'Copy table'; }, 1500); } }
-    if (d.do === 'delete' && ev && await askConfirm(`Delete "${ev.name}" from the event log?`)) { this.log.items = this.log.items.filter((x) => x.id !== ev.id); this.save(); this.render(); }
+    if (d.do === 'delete' && ev && await askConfirm(`Delete "${ev.name}" from the event log?`)) { this.forget([ev.id]); this.render(); }
   }
 
   get list() { return this.log.items.filter((e) => !this.view.type || e.type === this.view.type).sort((a, b) => (a.date === b.date ? (b.t || 0) - (a.t || 0) : a.date < b.date ? 1 : -1)); }
@@ -180,23 +199,25 @@ export class EventLog {
     this.body.innerHTML = `
       <div class="nw-tools">
         <button class="btn-primary ev-add" data-do="add">Add event</button>
+        <button class="btn-ghost ev-add" data-do="find"${this.finder.busy ? ' disabled' : ''} title="Looks through the past year: days with big moves and the headlines of those days, and big war, trade and central bank news">${this.finder.busy ? esc(this.finder.says) : 'Find events'}</button>
+        <label class="nw-check" title="Looks for new events every 30 minutes while the app is open, and for what it missed while it was closed"><input type="checkbox" data-ev="auto"${this.finder.on ? ' checked' : ''}> By itself</label>
         <select class="select" data-ev="type" aria-label="Type of event">${option('', 'All types', type)}${Object.entries(TYPES).map(([k, label]) => option(k, label, type)).join('')}</select>
         <div class="nw-seg" role="tablist">${Object.entries(VIEWS).map(([k, label]) => `<button data-do="span" data-span="${k}" class="${k === span ? 'on' : ''}">${label}</button>`).join('')}</div>
         <form class="ev-sym"><input name="add" maxlength="20" placeholder="Add stock or coin" aria-label="Add a stock or coin to the table"></form>
         <span class="spacer"></span>
-        <span class="muted">${wait ? 'Loading prices…' : failed.length ? `No prices for ${esc(failed.map(labelOf).join(', '))}` : ''}</span>
+        <span class="muted">${this.finder.trouble ? `${esc(this.finder.trouble)} · ` : ''}${wait ? 'Loading prices…' : failed.length ? `No prices for ${esc(failed.map(labelOf).join(', '))}` : ''}</span>
         <button class="sc-stat link" data-do="copy" title="Everything shown, for a spreadsheet or a review">Copy table</button>
       </div>
       ${this.form ? this.formHtml() : ''}
       <div class="ev-wrap" tabindex="-1">
-        ${big.length ? `<div class="ev-big"><b>Big moves without an event</b> <span class="muted">Click one to note what happened.</span>${big.map((x) => `<button data-do="big" data-date="${x.d}" data-symbol="${esc(x.moves[0].s)}" title="${esc(x.moves.map((m) => `${labelOf(m.s)} ${pct(m.pct)}`).join(', '))}">${esc(nice(x.d))} · ${esc(labelOf(x.moves[0].s))} <b class="${cls(x.moves[0].pct)}">${pct(x.moves[0].pct)}</b>${x.moves.length > 1 ? ` +${x.moves.length - 1}` : ''}</button>`).join('')}</div>` : ''}
+        ${big.length ? `<div class="ev-big"><b>Big moves without an event</b> <span class="muted">Click one to note what happened.</span>${big.slice(0, 10).map((x) => `<button data-do="big" data-date="${x.d}" data-symbol="${esc(x.moves[0].s)}" title="${esc(x.moves.map((m) => `${labelOf(m.s)} ${pct(m.pct)}`).join(', '))}">${esc(nice(x.d))} · ${esc(labelOf(x.moves[0].s))} <b class="${cls(x.moves[0].pct)}">${pct(x.moves[0].pct)}</b>${x.moves.length > 1 ? ` +${x.moves.length - 1}` : ''}</button>`).join('')}</div>` : ''}
         <table class="ev-table"><thead><tr><th>Date</th><th>Event</th>${symbols.map((s) => `<th>${esc(labelOf(s))}<button data-do="drop" data-symbol="${esc(s)}" title="Take ${esc(labelOf(s))} out of the table" aria-label="Take ${esc(labelOf(s))} out of the table">×</button></th>`).join('')}</tr></thead><tbody>
           ${list.length > 1 ? sumRow('Middle result', (x) => `<b class="${cls(x.mid)}">${pct(x.mid)}</b>`, 'Half of these events did better, half did worse')
             + sumRow('Times it rose', (x) => `${x.up} of ${x.n}`, 'Events with a price for this symbol') + sumRow('Worst to best', (x) => `${whole(x.min)} to ${whole(x.max)}`, 'The full range') : ''}
-          ${list.map((e, i) => `<tr data-id="${esc(e.id)}" class="${e.id === this.open ? 'on' : ''}"><td>${esc(nice(e.date))}</td><td><button class="ev-link">${esc(e.name)}</button><span class="sc-tag info">${esc(TYPES[e.type])}</span>${e.symbol && !symbols.includes(e.symbol) ? `<span class="sc-tag">${esc(labelOf(e.symbol))} ${pct(this.moves(e, e.symbol)?.[span])}</span>` : ''}</td>${cells[i].map((v) => `<td class="${cls(v)}">${pct(v)}</td>`).join('')}</tr>${e.id === this.open ? this.details(e) : ''}`).join('')}
+          ${list.map((e, i) => `<tr data-id="${esc(e.id)}" class="${e.id === this.open ? 'on' : ''}"><td>${esc(nice(e.date))}</td><td><button class="ev-link">${esc(e.name)}</button><span class="sc-tag info">${esc(TYPES[e.type])}</span>${e.auto ? '<span class="sc-tag" title="Added by the app from headlines: it can be the wrong story. Edit it to make it yours, or delete it.">Found by app</span>' : ''}${e.symbol && !symbols.includes(e.symbol) ? `<span class="sc-tag">${esc(labelOf(e.symbol))} ${pct(this.moves(e, e.symbol)?.[span])}</span>` : ''}</td>${cells[i].map((v) => `<td class="${cls(v)}">${pct(v)}</td>`).join('')}</tr>${e.id === this.open ? this.details(e) : ''}`).join('')}
           ${list.length ? '' : `<tr><td colspan="${symbols.length + 2}" class="muted">No events of this type yet.</td></tr>`}
         </tbody></table>
-        <p class="muted ev-foot">Other things happen in the same weeks, so a move isn't always the event's doing. With only a few events of a kind, the middle result says little. The first events in this list were added by the app: check their dates before relying on them.</p>
+        <p class="muted ev-foot">Other things happen in the same weeks, so a move isn't always the event's doing. With only a few events of a kind, the middle result says little. The events the app added itself are matches between a date and the headlines of that day, so they can name the wrong cause.</p>
       </div>`;
     this.body.querySelector('.ev-wrap').scrollTop = scroll;
   }

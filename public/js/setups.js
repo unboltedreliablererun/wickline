@@ -176,6 +176,8 @@ export const EXCLUDED = Object.freeze({
   'wickline.screener': 'screener filters (view state)',
   'wickline.heatmap': 'heatmap filters (view state)',
   'wickline.news': 'news panel filters (view state)',
+  'wickline.newsAlerts': 'the watchlist news alert of this computer, and the headlines it already told (stock-news.js)',
+  'wickline.eventsFind': 'when this computer last looked for events, and whether it does so by itself (event-finder.js)',
   'wickline.testerDates': 'strategy tester date range (view state)',
   'wickline.testerRange': 'strategy tester range mode (view state)',
   'wickline.editorHeight': 'panel height in pixels for this screen',

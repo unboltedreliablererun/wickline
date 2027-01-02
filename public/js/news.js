@@ -93,7 +93,8 @@ function dayLabel(ts) {
 }
 
 export class NewsPanel {
-  constructor({ onPick, getActiveSymbol }) {
+  constructor({ onPick, getActiveSymbol, alerts = null }) {
+    this.alerts = alerts; // stock-news.js: big news about the watchlist
     this.onPick = onPick;
     this.getActiveSymbol = getActiveSymbol;
     this.el = $('#news');
@@ -248,6 +249,7 @@ export class NewsPanel {
     const f = e.target.dataset.f;
     if (f === 'keyOnly') { this.state.keyOnly = e.target.checked; this.save(); this.renderCalendar(); }
     if (f === 'minCap') { this.state.minCap = Number(e.target.value); this.save(); this.renderCalendar(); }
+    if (f === 'bigAlert') { this.alerts.setOn(e.target.checked); return; }
     if (f === 'region') {
       this.state.region = e.target.value;
       this.save();
@@ -381,6 +383,7 @@ export class NewsPanel {
         ${symbolView ? '' : `<div class="nw-topics">${TOPICS.map(([id, label]) => `<button data-topic="${id}" class="${st.topic === id ? 'on' : ''}">${label}<span>${counts[id]}</span></button>`).join('')}</div>`}
         <span class="spacer"></span>
         ${symbolView ? '' : `<select class="select" data-f="region" aria-label="${esc(t('news.regionLabel'))}" title="${esc(t('news.regionTitle'))}">${REGIONS.map(([id, label]) => `<option value="${id}"${st.region === id ? ' selected' : ''}>${label}</option>`).join('')}</select>`}
+        ${this.alerts ? `<label class="nw-check" title="A sound and a notification when a stock in your watchlist has big news: CEO or leadership, buyout, buyback, investigation, earnings or an analyst rating. Looked for every 10 minutes while the app is open."><input type="checkbox" data-f="bigAlert"${this.alerts.on ? ' checked' : ''}> Alert me: watchlist news</label>` : ''}
         <span class="muted nw-updated" title="${esc(sourcesNote + t('news.refreshNote'))}">${this.error && data ? `${t('news.offline')} · ` : ''}${updated ? t('news.updated', { time: updated }) : ''}</span>
       </div>
       ${trending}

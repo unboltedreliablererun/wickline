@@ -14,7 +14,7 @@ import { gzipSync } from 'node:zlib';
 import { fetchUsList } from './lib/market-lists.mjs';
 import { siteFetch } from './lib/chromium-fetch.mjs';
 import { cleanSpikes, fixFxDailyCloses, fixFxIntradayBars, isStaleHistory, spliceFreshTail } from './lib/clean-bars.mjs';
-import { technicals, buildRow, insights } from './lib/screener.mjs';
+import { technicals, buildRow, insights, markFallen, closesAround } from './lib/screener.mjs';
 import { parseFeed, buildNameIndex, buildStories, rankStories, CRYPTO } from './lib/news.mjs';
 import { parseFomc, shapeEcon, shapeEarnings } from './lib/calendar.mjs';
 import { MARKETS, MARKET_ORDER, FX_FALLBACK, usCountries, quoteCapUsd, shapeIntlEarnings, shapeListings, mergeMarkets } from './lib/markets.mjs';
@@ -931,7 +931,7 @@ function refreshTechnicals(market, symbols) {
         if (!r.ok) continue;
         for (const x of (await r.json()).spark?.result || []) {
           const closes = x.response?.[0]?.indicators?.quote?.[0]?.close || [];
-          techCache.set(x.symbol, { t: Date.now(), tech: technicals(closes) });
+          techCache.set(x.symbol, { t: Date.now(), tech: technicals(closes), times: x.response?.[0]?.timestamp || [], closes });
         }
         return;
       } catch { /* try the other host */ }
@@ -966,6 +966,7 @@ async function screener(market = 'us') {
     return row;
   });
   const info = insights(rows);
+  markFallen(rows);
   for (const r of rows) { delete r.sma50; delete r.sma200; delete r.hi52; delete r.lo52; delete r.hi20; delete r.lo20; }
   const techTotal = Math.min(TECH_SIZE, symbols.length);
   const body = gzipSync(JSON.stringify({
@@ -1533,6 +1534,14 @@ async function handleApi(url, req, res, mcp) {
     if (url.pathname === '/api/yahoo/quotes') {
       const symbols = (p.get('symbols') || '').split(',').map((s) => s.trim()).filter(Boolean).slice(0, 200);
       return sendJson(res, 200, await yahooQuotes(symbols));
+    }
+    // Each stock's last close before, and first close after, a moment of the past year (an event of the event log), from the closes the trend metrics use.
+    if (url.pathname === '/api/screener/since') {
+      const t = Number(p.get('t'));
+      if (!Number.isFinite(t) || t <= 0) return sendJson(res, 400, { error: 't required' });
+      const base = {};
+      for (const [sym, x] of techCache) { const c = x.times && closesAround(x.times, x.closes, t); if (c?.[0] > 0) base[sym] = c.map((v) => v && Math.round(v * 1e4) / 1e4); }
+      return sendJson(res, 200, { base });
     }
     if (url.pathname === '/api/screener') {
       const market = p.get('market') || 'us';

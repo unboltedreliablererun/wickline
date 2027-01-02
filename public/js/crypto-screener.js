@@ -13,12 +13,15 @@ import { esc, fixed, copyText } from './util.js';
 import { t, locale } from './i18n.js';
 import { later, cancel } from './background-timer.js';
 import { ScreenerAlerts } from './screener-alerts.js';
+import { momentOf } from './event-moves.js';
+import { logged, activeEvent, eventIdeas, eventOptions, eventTag, sinceText } from './screener-events.js';
 
 const HOUR = 3600000;
 const POLL_MS = 20000;
 const CANDLES_MS = 600000;   // candles older than this are read again
 const DETAIL_MAX = 250;      // contracts whose candles are read, most traded first
 const CANDLES = 240;         // hourly bars each: 10 days
+const EVENT_MOVE = 10;       // % since an event of the event log that earns a coin its tag
 const PERP_QUOTES = ['USDT', 'USDC'];
 
 const num = (v) => { const x = v === '' || v == null ? NaN : Number(v); return Number.isFinite(x) ? x : null; };
@@ -121,6 +124,19 @@ export const SPOT_EXCHANGES = {
       .map((k) => ({ t: +k[0], h: +k[2], l: +k[3], c: +k[4], v: +k[7] })).reverse(),
   },
 };
+/** The 25 hourly candles around an event, from the one that closed at `at` (ms) on: [{ t, c }], oldest first. */
+const AROUND = {
+  BINANCEF: async (id, at) => (await binanceGet('BINANCEF', `/fapi/v1/klines?symbol=${encodeURIComponent(id)}&interval=1h&startTime=${at - HOUR}&limit=25`)).map((k) => ({ t: +k[0], c: +k[4] })),
+  BINANCE: async (id, at) => (await binanceGet('BINANCE', `/api/v3/klines?symbol=${encodeURIComponent(id)}&interval=1h&startTime=${at - HOUR}&limit=25`)).map((k) => ({ t: +k[0], c: +k[4] })),
+  ...Object.fromEntries([['BYBITF', 'linear'], ['BYBIT', 'spot']].map(([src, cat]) => [src, async (id, at) => ((await bybitGet(src, `/v5/market/kline?category=${cat}&symbol=${encodeURIComponent(id)}&interval=60&start=${at - HOUR}&end=${at + 23 * HOUR}&limit=25`)).result?.list || []).map((k) => ({ t: +k[0], c: +k[4] })).reverse()])),
+  ...Object.fromEntries(['OKXF', 'OKX'].map((src) => [src, async (id, at) => ((await okxGet(src, `/api/v5/market/history-candles?instId=${encodeURIComponent(id)}&bar=1H&after=${at + 24 * HOUR}&limit=25`)).data || []).map((k) => ({ t: +k[0], c: +k[4] })).reverse()])),
+};
+/** [the price at the event, the price a day later or null while that day isn't over], or null for a coin that wasn't there yet. */
+export function aroundEvent(bars, at) {
+  const i = bars.findIndex((b) => b.t === at - HOUR);
+  return i < 0 || !(bars[i].c > 0) ? null : [bars[i].c, bars.find((b) => b.t === at + 23 * HOUR && b.t + HOUR <= Date.now())?.c ?? null];
+}
+
 const MARKETS = {
   futures: { label: 'Futures', exchanges: EXCHANGES, key: 'src', poll: POLL_MS },
   spot: { label: 'Spot', exchanges: SPOT_EXCHANGES, key: 'spotSrc', poll: 30000 }, // its list is a much larger download
@@ -184,6 +200,7 @@ export const FUTURES_IDEAS = [
   { id: 'downtrend', label: t('sc.idea.downtrend'), hint: 'Price below its 50-hour average, and that below the 200-hour one', filter: (r) => has(r, 'downtrend'), sort: ['d7', 1] },
   { id: 'oversold', label: t('sc.idea.oversold'), hint: 'RSI (14, hourly) at 30 or less', filter: (r) => has(r, 'oversold'), sort: ['rsi', 1] },
   { id: 'overbought', label: t('sc.idea.overbought'), hint: 'RSI (14, hourly) at 70 or more', filter: (r) => has(r, 'overbought'), sort: ['rsi', -1] },
+  ...eventIdeas(EVENT_MOVE),
   { id: 'fundhigh', futures: true, label: 'High funding', hint: 'Longs pay shorts 0.02% or more per funding period', filter: (r) => r.fund >= 0.02, sort: ['fund', -1] },
   { id: 'fundneg', futures: true, label: 'Negative funding', hint: 'Shorts pay longs', filter: (r) => r.fund != null && r.fund < 0, sort: ['fund', 1] },
 ];
@@ -225,6 +242,7 @@ export class CryptoScreener {
     if (!Object.hasOwn(MARKETS, this.state.market)) this.state.market = 'futures';
     for (const m of Object.values(MARKETS)) if (!Object.hasOwn(m.exchanges, this.state[m.key] ?? '')) this.state[m.key] = null;
     this.rows = [];
+    this.around = new Map(); // event and app symbol → aroundEvent(), or { failed: time }
     this.candles = new Map(); // app symbol → { t, bars, oi, fund, next } (or { t, failed })
     this.sort = null;
     this.limit = ROWS;
@@ -359,6 +377,37 @@ export class CryptoScreener {
     this.measure();
     this.checkAlerts();
     this.render();
+    this.loadEvent(run);
+  }
+
+  /** The event the moves count from, and when (ms, a full hour). */
+  findEvent() {
+    this.log = logged();
+    this.event = activeEvent(this.log.items, this.state.since, this.state.idea);
+    this.eventAt = this.event ? Math.floor((momentOf(this.event) * 1000) / HOUR) * HOUR : null;
+  }
+
+  aroundKey(r) { return `${this.eventAt}|${r.s}`; }
+
+  /** The wanted coins' prices around the event, one request each, after their candles; kept while the app is open. */
+  async loadEvent(run) {
+    const ask = this.eventAt, src = this.src;
+    if (!ask || this.eventBusy || run !== this.run) return;
+    this.eventBusy = true;
+    let misses = 0;
+    try {
+      for (const r of this.wanted()) {
+        if (run !== this.run || ask !== this.eventAt || misses >= 5) break;
+        const key = `${ask}|${r.s}`, old = this.around.get(key);
+        // The price a day later comes once that day is over: asked for again then.
+        if (old !== undefined && !(old?.failed < Date.now() - 120000) && !(old?.[1] === null && Date.now() > ask + 24 * HOUR)) continue;
+        await new Promise((ok) => { later(ok, this.exchanges[src].gap * 2); });
+        try { this.around.set(key, aroundEvent(await within(AROUND[src](r.id, ask), 15000), ask)); misses = 0; }
+        catch (e) { this.around.set(key, { failed: Date.now() }); misses = e.status === 429 || e.status === 418 ? 5 : misses + 1; }
+        this.renderSoon();
+      }
+    } finally { this.eventBusy = false; }
+    if (ask !== this.eventAt && run === this.run) this.loadEvent(run);
   }
 
   renderSoon() { this.paint ||= setTimeout(() => { this.paint = null; this.render(); }, 1000); }
@@ -410,6 +459,14 @@ export class CryptoScreener {
       this.go();
       return;
     }
+    if (k === 'since') {
+      this.state.since = e.target.value;
+      this.save();
+      this.sort = e.target.value && e.target.value !== 'none' && !['evup', 'evdown'].includes(this.state.idea) ? ['se', -1] : null;
+      this.render(true);
+      this.loadEvent(this.run);
+      return;
+    }
     this.state[k] = k === 'vol' ? Number(e.target.value) || 0 : e.target.value;
     this.save();
     this.complete = false;
@@ -430,7 +487,7 @@ export class CryptoScreener {
     const src = e.target.closest('[data-src]');
     if (src) { this.setSource(src.dataset.src); return; }
     const idea = e.target.closest('[data-cidea]');
-    if (idea) { this.state.idea = idea.dataset.cidea; this.sort = null; this.limit = ROWS; this.selected = -1; this.save(); this.render(true); return; }
+    if (idea) { this.state.idea = idea.dataset.cidea; this.sort = null; this.limit = ROWS; this.selected = -1; this.save(); this.render(true); this.loadEvent(this.run); return; }
     if (e.target.closest('[data-cmore]')) { this.limit = Infinity; this.render(); return; }
     const copy = e.target.closest('[data-ccopy]');
     if (copy) { this.copySymbols(copy); return; }
@@ -485,6 +542,7 @@ export class CryptoScreener {
         <select class="select" data-cf="vol" aria-label="24-hour volume">${options(VOLS, st.vol)}</select>
         <select class="select" data-cf="quote" aria-label="Quote currency">${options([['', 'USDT and USDC'], ['USDT', 'USDT'], ['USDC', 'USDC']], st.quote)}</select>
         ${cats.length ? `<select class="select" data-cf="cat" aria-label="Category">${options([['', 'All categories'], ...cats.map((c) => [c, c])], st.cat)}</select>` : ''}
+        ${logged().items.length ? `<select class="select" data-cf="since" aria-label="Move since an event" title="How far every coin went since an event of your event log (News, Event log). Events of the past year.">${eventOptions(logged().items, st.since)}</select>` : ''}
         <span class="muted sc-count"></span>
         <button class="sc-stat link" data-ccopy>${t('sc.copy')}</button>
         <span class="spacer"></span>
@@ -493,6 +551,7 @@ export class CryptoScreener {
         <button type="button" class="btn-ghost sc-bell" style="height: 26px; padding: 0 10px"></button>
       </div>
       <div class="sca" hidden></div>
+      <div class="sc-note" hidden></div>
       <div class="sc-table-wrap" tabindex="0" aria-label="Crypto: use the arrow keys to flip through charts"></div>`;
     this.alerts.mount(this.body.querySelector('.sca'), this.body.querySelector('.sc-bell'));
     this.shell = true;
@@ -501,11 +560,15 @@ export class CryptoScreener {
   /** Each row's figures at its price now. */
   measure() {
     const now = Date.now();
+    this.findEvent();
     for (const r of this.rows) {
       const d = this.candles.get(r.s);
       Object.assign(r, futuresMetrics(d?.bars, r.p, now));
       if (d?.oi != null && r.p != null) r.oi = d.oi * r.p;
       if (d?.fund != null) { r.fund = d.fund; r.next = d.next; }
+      const a = this.event ? this.around.get(this.aroundKey(r)) : null;
+      r.se = Array.isArray(a) ? change(r.p, a[0]) : null;
+      r.ef = Array.isArray(a) ? change(a[1], a[0]) : null;
     }
   }
 
@@ -540,16 +603,20 @@ export class CryptoScreener {
 
     const sort = this.sort || ideaOf(st.idea).sort, sortKey = sort[0] === 'h1Abs' ? 'h1' : sort[0], active = this.getActiveSymbol?.();
     const columns = COLUMNS.filter(([k]) => !this.spot || (k !== 'oi' && k !== 'fund'));
+    if (this.event) columns.splice(3, 0, ['se', 'Since event']);
+    const note = q('.sc-note'), some = scope.some((r) => r.se != null);
+    note.hidden = !this.event;
+    if (this.event) note.innerHTML = sinceText(this.event, scope, some || (done === want.length && !this.eventBusy));
     const cell = (r, k) => {
       switch (k) {
         case 's': return `<td class="sc-sym" title="${esc(`${r.base} / ${r.quote}${this.spot ? ' spot' : ' perpetual'}${r.cat ? ` · ${r.cat}` : ''}`)}"><b>${esc(r.base)}</b><span>${esc(r.quote)}${r.cat ? ` · ${esc(r.cat)}` : ''}</span></td>`;
         case 'p': return `<td>${price(r.p)}</td>`;
-        case 'c': case 'h1': case 'h4': case 'd7': case 'e50': return `<td class="${cls(r[k])}">${pct(r[k])}</td>`;
+        case 'se': case 'c': case 'h1': case 'h4': case 'd7': case 'e50': return `<td class="${cls(r[k])}">${pct(r[k])}</td>`;
         case 'v': case 'oi': return `<td>${money(r[k])}</td>`;
         case 'rv': return `<td class="${r.rv >= 2 ? 'hot' : ''}">${r.rv == null ? '—' : `${fixed(r.rv, 2)}×`}</td>`;
         case 'fund': return `<td class="${cls(r.fund)}"${r.next ? ` title="Next funding ${esc(new Date(r.next).toLocaleTimeString(locale, { hour: '2-digit', minute: '2-digit' }))}"` : ''}>${pct(r.fund, 4)}</td>`;
         case 'rsi': return `<td class="${r.rsi >= 70 ? 'down' : r.rsi != null && r.rsi <= 30 ? 'up' : ''}">${r.rsi == null ? '—' : r.rsi.toFixed(0)}</td>`;
-        default: return `<td class="sc-tags">${r.sig.slice(0, 3).map((id) => `<span class="sc-tag ${TAGS[id][1]}">${esc(TAGS[id][0])}</span>`).join('') || '<span class="sc-tag" style="visibility:hidden">-</span>'}</td>`;
+        default: return `<td class="sc-tags">${eventTag(r, this.event, EVENT_MOVE) + r.sig.slice(0, this.event ? 2 : 3).map((id) => `<span class="sc-tag ${TAGS[id][1]}">${esc(TAGS[id][0])}</span>`).join('') || '<span class="sc-tag" style="visibility:hidden">-</span>'}</td>`;
       }
     };
     const wrap = q('.sc-table-wrap'), scroll = top ? 0 : wrap.scrollTop;

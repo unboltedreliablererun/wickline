@@ -1,8 +1,10 @@
 // Tests for the stock screener: metrics, signals, insights (lib/screener.mjs) and the
 // ideas/filters/sorting in the panel (public/js/screener.js).
 import assert from 'node:assert/strict';
-import { rsi, technicals, signals, buildRow, insights } from '../lib/screener.mjs';
-import { applyScreen, IDEAS, fmtCap } from '../public/js/screener.js';
+import { rsi, technicals, signals, buildRow, insights, fallFacts, markFallen, closesAround } from '../lib/screener.mjs';
+import { applyScreen, IDEAS, fmtCap, STAGES } from '../public/js/screener.js';
+import { screenFutures, aroundEvent } from '../public/js/crypto-screener.js';
+import { activeEvent, eventTag, sinceText } from '../public/js/screener-events.js';
 
 let failed = 0;
 const test = (name, fn) => {
@@ -173,6 +175,91 @@ test('no volume yet means unknown, not zero relative volume', () => {
   assert.equal(r.v, null);
   assert.equal(r.rv, null);
   assert.equal(r.av, 1e6);
+});
+
+// A fall in two legs: hard to 60, a bounce to 75, then slowly to `end`.
+const line = (from, to, n) => Array.from({ length: n }, (_, i) => from + ((to - from) * (i + 1)) / n + (i % 2 ? 0.4 : -0.4));
+const twoLegs = [...line(90, 120, 160), ...line(120, 60, 20), ...line(60, 75, 6), ...line(75, 58, 18)];
+
+test('fallFacts: a lower low with a higher RSI is weaker selling; the first low is not', () => {
+  assert.equal(fallFacts([1, 2, 3]), null);
+  const first = fallFacts(twoLegs.slice(0, 180));
+  assert.ok(!first.weaker && first.lowAgo <= 1 && first.back50 === null, JSON.stringify(first));
+  const second = fallFacts(twoLegs);
+  assert.ok(second.weaker && second.lowAgo <= 1, JSON.stringify(second));
+});
+
+test('fallFacts: counts the sessions since the close went back above its 50-day average', () => {
+  const up = [...twoLegs, ...line(58, 100, 20)];
+  const k = fallFacts(up).back50;
+  assert.ok(k > 0 && k < 20, `back50 ${k}`);
+  assert.equal(fallFacts(up.slice(0, up.length - k)).back50, 0);
+  assert.equal(fallFacts(up.slice(0, up.length - k - 1)).back50, null);
+});
+
+test('since an event: the last close before it, and the sentence about it', () => {
+  const day = 86400, open = Date.parse('2026-11-20T14:30:00Z') / 1000, times = [open, open + 3 * day, open + 4 * day], closes = [126, null, 156];
+  assert.deepEqual(closesAround(times, closes, Date.parse('2026-11-23T00:00:00Z') / 1000), [126, 156]);
+  assert.equal(closesAround(times, closes, Date.parse('2026-11-20T20:00:00Z') / 1000), null); // before the first close
+  assert.deepEqual(closesAround(times, closes, Date.parse('2026-11-25T00:00:00Z') / 1000), [156, null]);
+  const ev = { name: '<War>', date: '2026-11-23' }, rows = [1, 2, 3, 4, 5, 6].flatMap((k) => [k, k, k].map((se) => ({ ind: `I${k}`, se })));
+  const text = sinceText(ev, rows, {});
+  assert.ok(text.includes('&lt;War&gt;') && text.includes('18 of 18 up') && /Best industries: I6 .*I5 .*I4 .*Worst: I1 .*I2 .*I3/.test(text), text);
+  assert.ok(sinceText(ev, [], null).includes('loading'));
+});
+
+test('event tags: clear moves only, and the turn after the first close', () => {
+  const ev = { name: 'War', date: '2026-11-23' }, text = (r, l = 5) => eventTag(r, ev, l).replace(/<[^>]*>/g, '');
+  assert.equal(text({ se: 12.4, ef: 3 }), 'Rose after event +12%');
+  assert.equal(text({ se: -8, ef: -2 }), 'Fell after event −8%');
+  assert.equal(text({ se: 12, ef: -3 }), 'Fell, then rose +12%');
+  assert.equal(text({ se: -12, ef: 3 }), 'Rose, then fell −12%');
+  assert.equal(text({ se: 12, ef: -0.5 }), 'Rose after event +12%');
+  assert.equal(text({ se: 4.9, ef: 1 }), ''); assert.equal(text({ se: null }), ''); assert.equal(eventTag({ se: 50 }, null, 5), '');
+});
+
+test('the event in use: picked, the latest of 30 days, or the newest for the two lists', () => {
+  const day = 86400, now = 1000 * day, a = { id: 'a', t: now - 10 * day }, b = { id: 'b', t: now - 60 * day };
+  assert.equal(activeEvent([a, b], 'b', 'gainers', now), b);
+  assert.equal(activeEvent([a, b], '', 'gainers', now), a);
+  assert.equal(activeEvent([a, b], 'none', 'gainers', now), null);
+  assert.equal(activeEvent([b], '', 'gainers', now), null);
+  assert.equal(activeEvent([b], 'none', 'evup', now), b);
+  assert.equal(activeEvent([], '', 'evup', now), null);
+});
+
+test('lists of what rose and fell after an event, for stocks and coins', () => {
+  const rows = [3, 30, -12, null, 8, -40].map((se, i) => ({ s: 'ABCDEF'[i], base: 'ABCDEF'[i], se, v: 1e9, av: 1e9, m: 1e11, p: 1, sig: [] })), say = (l) => l.map((r) => r.s).join('');
+  assert.equal(say(applyScreen(rows, { idea: 'evup' })), 'BE'); assert.equal(say(applyScreen(rows, { idea: 'evdown' })), 'FC');
+  assert.equal(say(screenFutures(rows, { idea: 'evup' })), 'B'); assert.equal(say(screenFutures(rows, { idea: 'evdown' })), 'FC');
+});
+
+test('a coin around an event: the price at it and a day later; none when it was listed later', () => {
+  const h = 3600000, at = 1_700_000_000_000 - (1_700_000_000_000 % h), bars = Array.from({ length: 25 }, (_, i) => ({ t: at - h + i * h, c: 100 + i }));
+  assert.deepEqual(aroundEvent(bars, at), [100, 124]); assert.deepEqual(aroundEvent(bars.slice(0, 5), at), [100, null]); assert.equal(aroundEvent(bars.slice(3), at), null);
+});
+
+test('markFallen: stages, peers and only stocks 30% under their high', () => {
+  const row = (s, h52, d50, facts, ind = 'Chips') => ({ s, h52, d50, facts, ind });
+  const rows = [row('A', -50, -10, { lowAgo: 2, weaker: false, back50: null }), row('B', -45, -5, { lowAgo: 1, weaker: true, back50: null }), row('C', -40, 3, { lowAgo: 30, weaker: false, back50: 4 }),
+    row('D', -35, -2, { lowAgo: 25, weaker: false, back50: null }), row('E', -10, 5, { lowAgo: 20, weaker: false, back50: 9 }), row('F', -60, -9, null)];
+  markFallen(rows);
+  assert.deepEqual(rows.map((r) => r.fall?.stage), [0, 2, 3, 1, undefined, undefined]);
+  assert.equal(rows[2].fall.ago, 4);
+  assert.ok(rows[0].fall.peers && rows[1].fall.peers && !rows[3].fall.peers);
+  assert.ok(rows.every((r) => !('facts' in r)));
+});
+
+test('the fallen list: furthest stage first, then the largest; industry and stage filters', () => {
+  const r = (s, stage, m, ind) => ({ s, m, p: 50, v: 1e7, av: 1e7, sec: 'Technology', ind, sig: [], fall: stage == null ? undefined : { stage } });
+  const rows = [r('A', 0, 9e10, 'Chips'), r('B', 2, 2e10, 'Chips'), r('C', 2, 8e10, 'Software'), r('D', 3, 3e10, 'Chips'), r('E', null, 9e11, 'Chips')];
+  const list = (o) => applyScreen(rows, { idea: 'fallen', ...o }).map((x) => x.s).join('');
+  assert.equal(list({}), 'DCBA');
+  assert.equal(list({ ind: 'Chips' }), 'DBA');
+  assert.equal(list({ stage: '2' }), 'CB');
+  assert.equal(list({ stage: '0' }), 'A');
+  assert.equal(applyScreen(rows, { idea: 'all', stage: '2' }).length, 5); // the stage belongs to this list only
+  assert.equal(STAGES.length, 4);
 });
 
 console.log(failed ? `\n${failed} failed` : '\nall passed');

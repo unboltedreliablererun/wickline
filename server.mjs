@@ -14,8 +14,8 @@ import { gzipSync } from 'node:zlib';
 import { fetchUsList } from './lib/market-lists.mjs';
 import { siteFetch } from './lib/chromium-fetch.mjs';
 import { cleanSpikes, fixFxDailyCloses, fixFxIntradayBars, isStaleHistory, spliceFreshTail } from './lib/clean-bars.mjs';
-import { technicals, buildRow, insights, markFallen, closesAround } from './lib/screener.mjs';
-import { parseFeed, buildNameIndex, buildStories, rankStories, CRYPTO } from './lib/news.mjs';
+import { fixSplit, technicals, buildRow, insights, markFallen, closesAround } from './lib/screener.mjs';
+import { parseFeed, buildNameIndex, buildStories, foundStories, rankStories, CRYPTO } from './lib/news.mjs';
 import { parseFomc, shapeEcon, shapeEarnings } from './lib/calendar.mjs';
 import { MARKETS, MARKET_ORDER, FX_FALLBACK, usCountries, quoteCapUsd, shapeIntlEarnings, shapeListings, mergeMarkets } from './lib/markets.mjs';
 import { HEATMAP_MARKETS, heatmapMarket, marketStocks } from './lib/heatmap-markets.mjs';
@@ -983,6 +983,13 @@ async function screener(market = 'us') {
   const symbols = top.map((r) => r.s);
   refreshTechnicals(market, symbols.slice(0, TECH_SIZE));
   const quotes = await screenerQuotes(market, symbols);
+  for (const s of symbols) { // once for each reading of the closes
+    const x = techCache.get(s), q = quotes.map.get(s);
+    if (!x || x.checked || !q) continue;
+    x.checked = true;
+    const closes = fixSplit(x.closes || [], q);
+    if (closes !== x.closes) Object.assign(x, { closes, tech: technicals(closes) });
+  }
   const now = Date.now() / 1000;
   const rows = top.map((b) => {
     const row = buildRow(b, quotes.map.get(b.s), techCache.get(b.s)?.tech, now);

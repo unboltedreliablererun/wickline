@@ -2,7 +2,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { jumpsOf, linkScores, movesOf, pulseOf, shocksOf } from '../lib/market-themes.mjs';
-import { THEMES, jumpsNow, partsOf, placeAll, placeIn, standOf, themeNews, viewsOf, yearOf } from '../public/js/themes.js';
+import { THEMES, fitsTheme, heardOf, jumpsNow, partsOf, placeAll, placeIn, standOf, themeNews, viewsOf, yearOf } from '../public/js/themes.js';
 import { applyScreen } from '../public/js/screener.js';
 import { pickStock, reasonKind, searchFor, shortName } from '../public/js/move-reasons.js';
 import { bigNews } from '../public/js/stock-news.js';
@@ -59,4 +59,12 @@ test('headlines: a drug result is its own kind, and a day\'s reason names the co
   assert.equal(shortName('Moderna, Inc. Common Stock'), 'Moderna'); assert.equal(searchFor('MRNA', 'Moderna, Inc.'), '"Moderna" stock');
   const l = [{ title: 'Biotech stocks rally', outlets: 5 }, { title: 'Moderna falls after downgrade', outlets: 4 }, { title: 'Here\'s why Moderna stock soared on trial data', outlets: 2 }]; assert.equal(pickStock(l, 'MRNA', 'Moderna, Inc.', true), l[2]); assert.equal(reasonKind(l[2].title)[0], 'drug');
   assert.equal(themeNews([{ title: 'Lockheed wins missile contract', t: 2 }, { title: 'Airstrikes hit port', t: 3 }, { title: 'Price cuts at shops', t: 4 }], WAR).length, 2);
+});
+
+test('the tab\'s own filters and the order of the themes', () => {
+  const view = { kind: 'theme' }, r = (x) => ({ s: 'CAT', n: 'Caterpillar Inc', link: 52, stand: 'fall', place: { part: 'generators', hurt: false }, ...x }), fits = (f, x, v = view) => fitsTheme(r(x), v, f);
+  assert.ok(fits({}) && fits({ effect: 'up' }) && !fits({ effect: 'down' }) && fits({ stand: 'fall' }) && !fits({ stand: 'lead' }) && fits({ strong: true }) && !fits({ strong: true }, { link: 20 }) && fits({ strong: true }, { link: -60 }));
+  assert.ok(fits({ q: 'cat' }) && fits({ q: 'pillar' }) && !fits({ q: 'deere' }) && fits({ from: 'list' }) && !fits({ from: 'found' }) && fits({ from: 'found' }, { place: { part: 'against', hurt: true } })); assert.ok(fits({ strong: true, from: 'found', stand: 'lead' }, { link: null }, { kind: 'jumps' }));
+  assert.ok(heardOf({ demand: 1 }, view, { told: true }) && !heardOf({ demand: null }, view, { told: true }) && heardOf({}, view, { why: 'drug' }) && heardOf({ why: 'drug' }, { kind: 'jumps' }, { why: 'drug' }) && !heardOf({ why: 'deal' }, { kind: 'jumps' }, { why: 'drug' }));
+  const d = { themes: { war: { pulse: { month: 5, times: 1 } }, oil: { pulse: { month: -9, times: -2 } } } }, first = (o) => viewsOf(d, o)[1].id; assert.deepEqual(['', 'best', 'worst', 'name'].map(first), ['oil', 'war', 'oil', 'ai']);
 });

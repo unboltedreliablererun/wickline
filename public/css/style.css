@@ -507,7 +507,8 @@ body[data-full=charts] .cell-tools [data-cell=full] { color: var(--accent-text);
 .pl-sort button:hover { color: var(--text-strong); }
 .pl-bar button[aria-pressed="true"] { background: var(--panel-2); color: var(--text-strong); }
 .pl-bar .select { height: 26px; max-width: 210px; font-size: 12px; }
-.pl-plot { position: relative; height: 250px; overflow: visible; margin: 0 8px 22px 58px; outline: none; cursor: crosshair; touch-action: none; }
+.pl-plot { position: relative; height: 250px; overflow: visible; margin: 0 8px 22px 58px; outline: none; cursor: crosshair; touch-action: pan-y; }
+.pl-plot.held { touch-action: none; box-shadow: 0 0 0 2px var(--accent); border-radius: 4px; }
 .pl-plot:focus-visible { box-shadow: 0 0 0 2px var(--accent); }
 .pl-plot canvas { display: block; width: 100%; height: 100%; border-radius: 4px; }
 .pl-plot span { position: absolute; color: var(--muted); font-size: 11px; white-space: nowrap; pointer-events: none; }
@@ -1352,7 +1353,14 @@ select.ts-open { border-color: var(--accent); }
 .sc-filters { display: flex; align-items: center; gap: 8px; padding: 2px 12px 4px; flex: none; font-size: 12px; flex-wrap: wrap; }
 .sc-filters .select { height: 26px; font-size: 12px; }
 .sc-filters :is([data-f=since], [data-cf=since]) { max-width: 210px; }
-.sc-views { display: flex; gap: 6px; padding: 2px 12px 8px; overflow-x: auto; flex: none; scrollbar-width: thin; }
+.sc-body.themes { overflow-y: auto; }
+.sc-body.themes > .sc-table-wrap { flex: 1 0 260px; }
+.sc-sortbar { padding: 0 12px 4px; flex: none; color: var(--muted); font-size: 12px; }
+.sc-sortbar button[aria-pressed="true"] { background: var(--panel-2); color: var(--text-strong); }
+.sc-sortbar .select { height: 26px; font-size: 12px; }
+.sc-themefilters .select { max-width: 190px; }
+.sc-find { width: 130px; height: 26px; padding: 0 8px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--panel); color: var(--text); font-size: 12px; }
+.sc-views { display: flex; gap: 6px; padding: 8px 12px; overflow-x: auto; flex: none; scrollbar-width: thin; }
 .sc-views button { flex: none; display: flex; flex-direction: column; align-items: flex-start; gap: 1px; max-width: 290px; padding: 6px 10px; border-radius: 8px; background: var(--panel-2); color: var(--muted); font-size: 11.5px; white-space: nowrap; }
 .sc-views span { max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
 .sc-views button:hover b { color: var(--accent); }

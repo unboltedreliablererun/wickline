@@ -1,7 +1,7 @@
 // Tests for the stock screener: metrics, signals, insights (lib/screener.mjs) and the
 // ideas/filters/sorting in the panel (public/js/screener.js).
 import assert from 'node:assert/strict';
-import { rsi, technicals, signals, buildRow, insights, fallFacts, markFallen, closesAround } from '../lib/screener.mjs';
+import { rsi, technicals, signals, buildRow, insights, fallFacts, markFallen, closesAround, fixSplit } from '../lib/screener.mjs';
 import { applyScreen, IDEAS, fmtCap, STAGES } from '../public/js/screener.js';
 import { screenFutures, aroundEvent } from '../public/js/crypto-screener.js';
 import { activeEvent, eventTag, sinceText } from '../public/js/screener-events.js';
@@ -260,6 +260,13 @@ test('the fallen list: furthest stage first, then the largest; industry and stag
   assert.equal(list({ stage: '0' }), 'A');
   assert.equal(applyScreen(rows, { idea: 'all', stage: '2' }).length, 5); // the stage belongs to this list only
   assert.equal(STAGES.length, 4);
+});
+
+test('fixSplit: a split the quote counts but the closes miss is put right; a real crash and a good series stay', () => {
+  const walk = Array.from({ length: 250 }, (_, i) => 70 + Math.sin(i / 9) * 5), avg = (c) => c.slice(-200).reduce((a, b) => a + b, 0) / 200, real = walk.map((c) => c / 4), broken = walk.map((c, i) => (i < 244 ? c : c / 4)), fixed = fixSplit(broken, { twoHundredDayAverage: avg(real) });
+  fixed.forEach((c, i) => assert.ok(Math.abs(c - real[i]) < 1e-9)); assert.equal(fixSplit(broken, { twoHundredDayAverage: avg(broken) }), broken); assert.equal(fixSplit(walk, { twoHundredDayAverage: avg(walk) * 1.01 }), walk); assert.equal(fixSplit(walk, null), walk);
+  const up = walk.map((c, i) => (i < 100 ? c / 10 : c)); assert.ok(Math.abs(fixSplit(up, { twoHundredDayAverage: avg(walk) })[5] - walk[5]) < 1e-9);
+  const young = broken.slice(-100), y = fixSplit(young, { fiftyTwoWeekHigh: 19, fiftyTwoWeekLow: 16 }); assert.ok(Math.max(...y) < 19);
 });
 
 console.log(failed ? `\n${failed} failed` : '\nall passed');

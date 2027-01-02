@@ -158,14 +158,15 @@ export function yearOf(rows) {
 }
 
 
-/** The choices, what moves now first: [{ id, kind: 'shock' | 'jumps' | 'theme', ... }]. data: /api/screener/themes, or null while it loads. */
-export function viewsOf(data) {
+/** The choices, what moves now first (or order: 'best' or 'worst' month, 'name'): [{ id, kind: 'shock' | 'jumps' | 'theme', ... }]. data: /api/screener/themes, or null while it loads. */
+export function viewsOf(data, order = '') {
   const themes = THEMES.map((t) => ({ id: t.id, kind: 'theme', theme: t, label: t.label, pulse: data?.themes?.[t.id]?.pulse || null }));
-  const size = (v) => Math.abs(v.pulse?.times ?? 0);
+  const size = (v) => Math.abs(v.pulse?.times ?? 0), month = (v, none) => v.pulse?.month ?? none;
+  const by = { best: (a, b) => month(b, -1e9) - month(a, -1e9), worst: (a, b) => month(a, 1e9) - month(b, 1e9), name: (a, b) => a.label.localeCompare(b.label) }[order] || ((a, b) => size(b) - size(a));
   return [
     ...(data?.shocks || []).map((x) => ({ id: `day-${x.d}`, kind: 'shock', shock: x })),
     { id: 'jumps', kind: 'jumps', label: 'Single-stock jumps' },
-    ...themes.sort((a, b) => size(b) - size(a)),
+    ...themes.sort(by),
   ];
 }
 export const ACTIVE = 1.5; // a theme whose leaders' month is this many times its usual size is moving now
@@ -198,6 +199,18 @@ export function placeAll(rows, view, data, today) {
     }
   }
 }
+
+/** Whether a placed row passes the tab's own filters: { effect: 'up' | 'down', from: 'list' | 'found', stand, strong, q }. */
+export function fitsTheme(r, view, { effect = '', from = '', stand = '', strong = false, q = '' } = {}) {
+  const theme = view.kind === 'theme', text = q.trim().toLowerCase();
+  return (!effect || r.place.hurt === (effect === 'down'))
+    && (!theme || !from || (from === 'found') === ['with', 'against'].includes(r.place.part))
+    && (!theme || !strong || Math.abs(r.link ?? 0) >= LINKED)
+    && (view.kind === 'jumps' || !stand || r.stand === stand)
+    && (!text || r.s.toLowerCase().startsWith(text) || (r.n || '').toLowerCase().includes(text));
+}
+/** The filters that need headlines, which come in one after the other: { told, why }. */
+export const heardOf = (r, view, { told = false, why = '' } = {}) => (view.kind !== 'theme' || !told || r.demand > 0) && (view.kind !== 'jumps' || !why || r.why === why);
 
 /** The parts of a view, in order, from placed rows: [{ id, label, why, hurt, n, figures: [[name, %]] }]. */
 export function partsOf(rows, view) {

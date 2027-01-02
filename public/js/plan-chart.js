@@ -40,6 +40,8 @@ export function monthMarks(days, now = Date.now(), max = 12) {
 export class PlanChart {
   constructor() {
     this.views = new Map(); // plan id → the prices it was moved to
+    this.held = null; // the plan whose chart was clicked: only then scrolling and dragging move it
+    document.addEventListener('pointerdown', (e) => { if (this.held && !e.target.closest?.('.pl-plot, .pl-move')) this.hold(null); }, true);
     this.spot = null; // what is pointed at: { id, x, y }, each 0..1
     new ResizeObserver(() => this.draw()).observe(document.documentElement);
     new MutationObserver(() => this.draw()).observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme', 'style'] });
@@ -51,7 +53,7 @@ export class PlanChart {
   html(p, price, days, iv) {
     this.now = { p, price, days, iv, range: this.views.get(p.id) || priceRange(p, price) };
     return `<div class="pl-chart"><h4>What you would have if you ${this.plain ? 'closed it' : 'closed all of it'}</h4><div class="pl-read" aria-live="polite"></div>
-      <div class="pl-move" role="group" aria-label="Prices shown"><span>Drag up or down, or scroll over the chart to zoom</span><button type="button" data-move="up" title="Higher prices" aria-label="Higher prices">↑</button><button type="button" data-move="down" title="Lower prices" aria-label="Lower prices">↓</button><button type="button" data-move="in" title="Zoom in" aria-label="Zoom in">+</button><button type="button" data-move="out" title="Zoom out" aria-label="Zoom out">−</button><button type="button" data-move="reset" title="Back to the default view">Reset view</button></div>
+      <div class="pl-move" role="group" aria-label="Prices shown"><span class="pl-how"></span><button type="button" data-move="up" title="Higher prices" aria-label="Higher prices">↑</button><button type="button" data-move="down" title="Lower prices" aria-label="Lower prices">↓</button><button type="button" data-move="in" title="Zoom in" aria-label="Zoom in">+</button><button type="button" data-move="out" title="Zoom out" aria-label="Zoom out">−</button><button type="button" data-move="reset" title="Back to the default view">Reset view</button></div>
       <div class="pl-plot" tabindex="0" role="application" aria-label="Dates from today to expiry against the price of ${esc(labelOf(p.symbol))}. Use the arrow keys."><canvas></canvas></div>
       <div class="pl-key"><span><i style="background:var(--up)"></i>Makes money</span><span><i style="background:var(--down)"></i>Loses money</span><span><i style="height:2px;vertical-align:3px;background:var(--text-strong)"></i>Break-even on each day</span><span>Stronger color: more</span></div></div>`;
   }
@@ -63,7 +65,8 @@ export class PlanChart {
     let drag = null;
     plot.addEventListener('pointerdown', (e) => {
       at(e);
-      if (e.button) return;
+      if (e.button || (e.pointerType !== 'mouse' && !this.holds)) return; // a finger first has to tap: until then it scrolls the page
+      this.hold(this.now.p.id);
       drag = { y: e.clientY, range: this.now.range, moved: false };
       plot.setPointerCapture(e.pointerId);
     });
@@ -76,8 +79,9 @@ export class PlanChart {
       at(e);
     });
     for (const end of ['pointerup', 'pointercancel']) plot.addEventListener(end, () => { drag = null; plot.classList.remove('drag'); });
+    plot.addEventListener('click', () => this.hold(this.now.p.id));
     plot.addEventListener('wheel', (e) => {
-      if (e.ctrlKey || !e.deltaY) return;
+      if (!this.holds || e.ctrlKey || !e.deltaY) return;
       e.preventDefault();
       const r = plot.getBoundingClientRect();
       this.look(zoomed(this.now.range, e.deltaY > 0 ? 1.15 : 1 / 1.15, 1 - (e.clientY - r.top) / r.height));
@@ -91,6 +95,7 @@ export class PlanChart {
     plot.addEventListener('pointerleave', (e) => { if (e.pointerType === 'mouse' && document.activeElement !== plot) { this.spot = null; this.read(); } });
     plot.addEventListener('blur', () => { this.spot = null; this.read(); });
     plot.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape' && this.holds) { e.stopPropagation(); this.hold(null); return; }
       const m = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, 1], ArrowDown: [0, -1] }[e.key];
       if (!m) return;
       e.preventDefault();
@@ -98,7 +103,17 @@ export class PlanChart {
       const s = this.spot || this.rest(), { days } = this.now;
       this.point(s.x + (m[0] * (e.shiftKey ? 30 : 7)) / Math.max(1, days), s.y + m[1] * (e.shiftKey ? 0.1 : 0.02));
     });
+    this.hold(this.held);
     this.draw();
+  }
+
+  get holds() { return this.held !== null && this.held === this.now?.p.id; }
+  /** Lets scrolling and dragging move this plan's chart, until a click elsewhere or Escape (null). */
+  hold(id) {
+    this.held = id;
+    this.el?.querySelector('.pl-plot')?.classList.toggle('held', this.holds);
+    const how = this.el?.querySelector('.pl-how');
+    if (how) how.textContent = this.holds ? 'Drag up or down, scroll to zoom. Click outside the chart to stop' : 'Click the chart to move or zoom it';
   }
 
   /** Shows other prices: [lowest, highest], or null for the ones it chooses itself. Kept for this plan until the app closes. */

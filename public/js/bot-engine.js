@@ -9,8 +9,10 @@ import { trimLog } from './bot-log.js';
 
 export const BOT_DEFAULTS = Object.freeze({
   strategy: 'Supertrend + ADX', tf: '4h', source: 'volume', top: 100, btc: 'strong', coins: ['BTC', 'ETH', 'BNB', 'SOL', 'XRP', 'DOGE', 'ADA', 'AVAX', 'LINK', 'LTC', 'BCH', 'DOT', 'TRX', 'ETC', 'XLM'].map((c) => `${c}USDT`),
-  balance: 1000, size: 5, leverage: 1, max: 20, safety: 25, target: 0, dayLoss: 10, floor: 0, order: 'list', shorts: true, join: false,
+  balance: 1000, size: 5, leverage: 1, max: 20, safety: 25, target: 0, part: 0, partAt: 20, partMore: false, idle: 0, idleAt: 20, adds: 0, addAt: 5, dayLoss: 10, floor: 0, order: 'list', shorts: true, join: false,
 });
+/** The strategy that did best with few coins: the 8 most traded are watched, at most 5 are open, and longs that run get more. */
+export const FEW_COINS = Object.freeze({ strategy: 'WaveTrend + EMA 200', tf: '4h', source: 'volume', top: 8, btc: 'off', size: 5, leverage: 1, max: 5, safety: 25, target: 0, part: 0, idle: 0, adds: 3, addAt: 5, shorts: true });
 export const FRAMES = Object.freeze({ '15m': 900, '1h': 3600, '4h': 14400, '1d': 86400 });
 export const COST = Object.freeze({ commission: 0.05, slippage: 0.05 }); // % per fill: Binance futures' ordinary taker fee, and a little lost on the price
 const MAX_TRADES = 1000, LOG = { important: 200, other: 100, newest: true }, MAX_POINTS = 4000, MAX_JOURNAL = 5000, MAX_RUNS = 500, LATE = 0.25; // a month is about 2,900 points
@@ -33,7 +35,7 @@ export function cleanConfig(c = {}) {
   return {
     strategy, source: Object.hasOwn(SOURCES, c.source) ? c.source : c.coins ? 'list' : d.source, top: Math.round(pct(c.top, 5, 300, d.top)), btc: Object.hasOwn(BTC_FILTER, c.btc) ? c.btc : btcFor(strategy), tf: Object.hasOwn(FRAMES, c.tf) ? c.tf : d.tf, coins,
     balance: pct(c.balance, 10, 1e7, d.balance), size: pct(c.size, 0.5, 100, d.size), leverage: Math.round(pct(c.leverage, 1, 20, d.leverage)), max: Math.round(pct(c.max, 1, 40, d.max)),
-    safety: pct(c.safety, 0.5, 90, d.safety), target: pct(c.target, 0, 1000, d.target), dayLoss: pct(c.dayLoss, 1, 100, d.dayLoss), floor: pct(c.floor, 0, 1e7, d.floor), order: Object.hasOwn(ORDERS, c.order) ? c.order : d.order, shorts: c.shorts !== false, join: c.join === true,
+    safety: pct(c.safety, 0.5, 90, d.safety), target: pct(c.target, 0, 1000, d.target), part: pct(c.part, 0, 90, d.part), partAt: pct(c.partAt, 1, 500, d.partAt), partMore: c.partMore === true, idle: pct(c.idle, 0, 365, d.idle), idleAt: pct(c.idleAt, 1, 500, d.idleAt), adds: Math.round(pct(c.adds, 0, 10, d.adds)), addAt: pct(c.addAt, 0.5, 500, d.addAt), dayLoss: pct(c.dayLoss, 1, 100, d.dayLoss), floor: pct(c.floor, 0, 1e7, d.floor), order: Object.hasOwn(ORDERS, c.order) ? c.order : d.order, shorts: c.shorts !== false, join: c.join === true,
   };
 }
 
@@ -73,6 +75,31 @@ export function levelsOf(p, safety, take = 0) {
     if (x.trailing > 0) nearer(p.best * (1 + (long ? -1 : 1) * x.trailing / 100), 'Trailing stop');
   }
   return { stop, target, why };
+}
+
+/**
+ * Whether a winner gets another entry now: the long it would join, or null. Each entry is as large as the first, and comes when a candle
+ * closed addAt % above the last one. Only longs: in the tests adding to shorts lost money, as a coin can rise without end but not fall so.
+ */
+export function addTo(positions, price, c) {
+  const own = positions.filter((p) => p.side === 'long' && !p.rev && !p.leaving);
+  if (!(c.adds > 0) || !own.length || own.length > c.adds || own.length !== positions.length) return null;
+  const last = own.reduce((a, p) => (p.t >= a.t ? p : a));
+  return price >= last.price * (1 + c.addAt / 100) ? last : null;
+}
+const MAX_PARTS = 9;
+/** Where the next part of a winner is sold: at partAt %, and with partMore at every further partAt %. → a price, or null. */
+export function nextPart(p, c) {
+  const k = p.parts || 0, at = (c.partAt * (k + 1)) / 100;
+  if (!(c.part > 0) || (k && !c.partMore) || k >= MAX_PARTS || (p.side === 'short' && at >= 1)) return null;
+  return p.price * (1 + (p.side === 'long' ? at : -at));
+}
+/** How a position has gone by its closed candles: { best: its furthest %, days since then }, or null before the first one. */
+export function idleOf(p, bars, frame) {
+  const long = p.side === 'long', own = bars.filter((b) => (b.time + frame / 2) * 1000 > p.t);
+  if (!own.length) return null;
+  const top = own.reduce((a, b) => ((long ? b.high > a.high : b.low < a.low) ? b : a));
+  return { best: (long ? top.high / p.price - 1 : 1 - top.low / p.price) * 100, days: (own.at(-1).time - top.time) / 86400 };
 }
 
 /** What the market looked like at the last closed candle, kept with every trade and signal so that winners and losers can be compared later. */
@@ -152,8 +179,14 @@ export class BotEngine {
       if (said) await this.close(p, price, said.reason && said.reason !== 'Close' ? said.reason : 'Signal');
       else if (entries.some((o) => o.dir !== signalOf(p))) await this.close(p, price, 'Reverse');
       else if (!next.lots.some((l) => l.id === p.id && l.side === signalOf(p)) && !entries.some((o) => o.id === p.id)) await this.close(p, price, 'Strategy is out');
+      else if (this.c.idle > 0) {
+        const x = idleOf(p, bars, f);
+        if (x && x.best >= this.c.idleAt && x.days >= this.c.idle && this.move(p, price) > 0) await this.close(p, price, 'Sideways');
+      }
     }
     const late = this.now() / 1000 - (due + f) > f * LATE;
+    const more = entries.length || closes.length ? null : addTo(mine(), price, this.c);
+    if (more) await this.open(symbol, more.id, 'long', price, next.exits, 1, more.facts, false, mine().length);
     for (const o of entries) {
       if (mine().some((p) => p.id === o.id) || next.lots.some((l) => l.id === o.id && l.side === o.dir)) continue; // in already
       if (late && !this.c.join) { this.say(`${symbol}: ${o.dir} signal missed, the app wasn't running when it came`, 'warn', { symbol, side: o.dir, price, skipped: 'late', facts }); continue; }
@@ -196,10 +229,10 @@ export class BotEngine {
     }
   }
 
-  async open(symbol, id, side, price, exits, share = 1, facts = null, joined = false) {
-    const s = this.state, c = this.c, coins = new Set(s.positions.map((p) => p.symbol)), name = `${symbol}: ${side} signal`;
+  async open(symbol, id, side, price, exits, share = 1, facts = null, joined = false, added = 0) {
+    const s = this.state, c = this.c, coins = new Set(s.positions.map((p) => p.symbol)), name = added ? `${symbol}: entry ${added + 1}` : `${symbol}: ${side} signal`;
     const skip = (why, code) => this.say(`${name} skipped, ${why}`, 'warn', { symbol, side, price, skipped: code, facts });
-    const against = this.against(side, facts), rev = against && c.btc === 'reverse', trend = against ? `${facts.btc > 0 ? '+' : ''}${facts.btc.toFixed(1)}%` : '';
+    const against = !added && this.against(side, facts), rev = against && c.btc === 'reverse', trend = against ? `${facts.btc > 0 ? '+' : ''}${facts.btc.toFixed(1)}%` : '';
     if (rev) { side = other(side); exits = []; }
     if (side === 'short' && !c.shorts) { this.note(`${name} skipped, shorts are off`, 'warn', { symbol, side, price, skipped: 'shorts off', facts }); return; }
     if (against && !rev) { skip(`against Bitcoin's trend (${trend})`, 'bitcoin'); return; }
@@ -212,9 +245,9 @@ export class BotEngine {
     let r;
     try { r = await this.broker.open({ key, symbol, side, notional: Math.min(notional, room), price, leverage: c.leverage, safety: c.safety, have: s.positions.filter((p) => p.symbol === symbol).reduce((a, p) => a + (p.side === 'long' ? p.qty : -p.qty), 0) }); } catch (e) { this.say(`${name} not filled: ${e.message}`, 'bad', { symbol, side, price, skipped: 'error', facts }); return; }
     s.balance -= r.fee;
-    const t = this.now(), p = { key, symbol, id, side, qty: r.qty, price: r.price, fee: r.fee, t, checked: t, best: r.price, worst: r.price, last: price, signal: price, by: c.strategy, tf: c.tf, lev: c.leverage, facts, exits, ...(rev ? { rev } : {}), ...(r.stop ? { stop: r.stop, ok: t } : {}) };
+    const t = this.now(), p = { key, symbol, id, side, qty: r.qty, price: r.price, fee: r.fee, t, checked: t, best: r.price, worst: r.price, last: price, signal: price, by: c.strategy, tf: c.tf, lev: c.leverage, facts, exits, ...(added ? { added } : {}), ...(rev ? { rev } : {}), ...(r.stop ? { stop: r.stop, ok: t } : {}) };
     s.positions.push(p);
-    this.say(`${joined ? 'Joined' : 'Opened'} ${side} ${symbol} at ${Number(r.price.toPrecision(6))}${rev ? `, reversed: the ${other(side)} signal is against Bitcoin's trend (${trend})` : ''}`, 'open', { symbol, side, price: r.price, usdt: r.price * r.qty, equity: this.equity, joined, facts, ...(rev ? { rev } : {}) });
+    this.say(`${added ? `Added entry ${added + 1} to` : joined ? 'Joined' : 'Opened'} ${side} ${symbol} at ${Number(r.price.toPrecision(6))}${rev ? `, reversed: the ${other(side)} signal is against Bitcoin's trend (${trend})` : ''}`, 'open', { symbol, side, price: r.price, usdt: r.price * r.qty, equity: this.equity, joined, facts, ...(rev ? { rev } : {}) });
     this.onEvent({ kind: 'open', p, joined });
   }
 
@@ -230,11 +263,33 @@ export class BotEngine {
     } finally { this.busy.delete(p.key); }
   }
 
+  /** Sells a part of a winner; the rest runs on. Its stop order at Binance is made smaller by the next comparison (bot-demo.js). */
+  async takePart(p, price) {
+    if (this.busy.has(p.key) || !this.state.positions.includes(p) || this.now() < (p.partWait || 0)) return;
+    this.busy.add(p.key);
+    const qty = p.qty * this.c.part / 100, level = this.c.partAt * ((p.parts || 0) + 1);
+    try {
+      const r = await this.broker.close({ ...p, qty, stop: undefined }, price);
+      p.parts = (p.parts || 0) + 1;
+      p.partTries = 0;
+      this.settle(p, { ...r, qty: r.qty > 0 ? r.qty : qty }, price, `Part at +${level}%`);
+    } catch (e) {
+      p.partTries = (p.partTries || 0) + 1;
+      p.partWait = this.now() + 15000;
+      // No clear answer: it may have been sold, so never a second order. The comparison books what is missing.
+      const over = e.code === 'unknown' || e.code === 'gone' || p.partTries >= 3;
+      if (over) { p.parts = (p.parts || 0) + 1; p.partTries = 0; }
+      if (e.code !== 'gone' && (over || p.partTries === 1)) this.say(`${p.symbol}: a part could not be sold, ${over ? 'the position runs on' : 'trying again'}: ${e.message}`, 'warn', { symbol: p.symbol, side: p.side });
+    } finally { this.busy.delete(p.key); }
+  }
+
   /** Books a closed position: r = { price, fee, qty? }; a smaller qty books that part and keeps the rest. */
   settle(p, r, price, reason) {
+    let of = 0;
     if (r.qty > 0 && r.qty < p.qty * 0.999) {
       const share = r.qty / p.qty, part = { ...p, qty: r.qty, fee: p.fee * share, fund: (p.fund || 0) * share };
       p.qty -= r.qty; p.fee -= part.fee; if (p.fund) p.fund -= part.fund;
+      of = Math.round(share * 100);
       this.state.positions.push(part);
       p = part;
     }
@@ -242,15 +297,17 @@ export class BotEngine {
     s.balance += gross - r.fee;
     s.positions.splice(s.positions.indexOf(p), 1);
     s.left[p.symbol] = this.now();
-    const tr = { symbol: p.symbol, side: p.side, qty: p.qty, in: p.price, out: r.price, t0: p.t, t1: this.now(), pnl, pct: (pnl / (p.price * p.qty)) * 100, ...(p.rev ? { rev: true } : {}), fees: p.fee + r.fee, why: reason, by: p.by, tf: p.tf, lev: p.lev, signal: p.signal, ...(p.fund ? { fund: p.fund } : {}), facts: p.facts ?? null,
+    const tr = { key: p.key, symbol: p.symbol, side: p.side, qty: p.qty, in: p.price, out: r.price, t0: p.t, t1: this.now(), pnl, pct: (pnl / (p.price * p.qty)) * 100, ...(p.rev ? { rev: true } : {}), fees: p.fee + r.fee, why: reason, by: p.by, tf: p.tf, lev: p.lev, signal: p.signal, ...(p.fund ? { fund: p.fund } : {}), facts: p.facts ?? null,
       up: this.move(p, long ? Math.max(p.best, price) : Math.min(p.best, price)), down: this.move(p, long ? Math.min(p.worst ?? p.price, price) : Math.max(p.worst ?? p.price, price)) }; // the furthest it was in profit and in loss, %
     s.trades.push(tr);
     if (s.trades.length > MAX_TRADES) s.trades.shift();
-    this.say(`Closed ${p.side} ${p.symbol} at ${Number(r.price.toPrecision(6))} (${reason})`, pnl >= 0 ? 'good' : 'bad', { symbol: p.symbol, side: p.side, price: r.price, pnl, pct: tr.pct, why: reason, equity: this.equity });
+    this.say(`Closed ${of ? `${of}% of ` : ''}${p.side} ${p.symbol} at ${Number(r.price.toPrecision(6))} (${reason})`, pnl >= 0 ? 'good' : 'bad', { symbol: p.symbol, side: p.side, price: r.price, pnl, pct: tr.pct, why: reason, equity: this.equity });
     this.onEvent({ kind: 'close', tr });
   }
 
   move(p, price) { return (p.side === 'long' ? price / p.price - 1 : 1 - price / p.price) * 100; }
+
+  reached(p, price) { const at = nextPart(p, this.c); return at != null && (p.side === 'long' ? price >= at : price <= at); }
 
   /** A live price: stops, targets and the day's limit. */
   async price(symbol, price) {
@@ -263,6 +320,7 @@ export class BotEngine {
       if (p.leaving) await this.close(p, price, p.leaving);
       else if (!this.broker.remote && (long ? price <= stop : price >= stop)) await this.close(p, price, why);
       else if (target != null && (long ? price >= target : price <= target)) await this.close(p, target, 'Take profit');
+      else if (this.reached(p, price)) await this.takePart(p, price);
       else { p.best = long ? Math.max(p.best, price) : Math.min(p.best, price); p.worst = long ? Math.min(p.worst ?? p.price, price) : Math.max(p.worst ?? p.price, price); }
     }
     await this.limit();
@@ -336,7 +394,9 @@ export const addedTo = (s, t = Infinity) => (s.deposits || []).reduce((a, d) => 
 
 /** The figures of what the bot did: { trades, wins, winRate, net, factor, best, worst, drawdown (%) }. */
 export function statsOf(s, equity) {
-  const l = s.trades, wins = l.filter((x) => x.pnl > 0), sum = (a) => a.reduce((x, y) => x + y.pnl, 0), lost = -sum(l.filter((x) => x.pnl <= 0));
+  // Parts sold earlier belong to one trade.
+  const one = new Map(); s.trades.forEach((x, i) => { const k = x.key ?? i, o = one.get(k); one.set(k, o ? { ...x, pnl: o.pnl + x.pnl, pct: (o.pct * o.usdt + x.pct * x.qty * x.in) / (o.usdt + x.qty * x.in), usdt: o.usdt + x.qty * x.in } : { ...x, usdt: x.qty * x.in }); });
+  const l = [...one.values()], wins = l.filter((x) => x.pnl > 0), sum = (a) => a.reduce((x, y) => x + y.pnl, 0), lost = -sum(l.filter((x) => x.pnl <= 0));
   let top = s.config.balance, dd = 0, had = 0;
   for (const [t, v] of [...s.points, [Infinity, equity]]) { const put = addedTo(s, t); top = Math.max(top + put - had, v); had = put; dd = Math.max(dd, 1 - v / top); }
   return { trades: l.length, winRate: l.length ? (wins.length / l.length) * 100 : null, net: sum(l), factor: lost > 0 ? sum(wins) / lost : null,

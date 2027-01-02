@@ -3,7 +3,7 @@
 // its own settings, trades and journal, and both can run. bot-engine.js decides; this file brings candles and
 // prices, keeps the state and draws the panel under the chart. They run while the app is open, also minimised, in one window only.
 
-import { BotEngine, BOT_DEFAULTS, COST, FRAMES, ORDERS, SOURCES, addedTo, btcFor, cleanConfig, levelsOf, newState, practiceBroker, problemOf, statsOf } from './bot-engine.js';
+import { BotEngine, BOT_DEFAULTS, COST, FEW_COINS, FRAMES, ORDERS, SOURCES, addedTo, btcFor, cleanConfig, levelsOf, newState, nextPart, practiceBroker, problemOf, statsOf } from './bot-engine.js';
 import { DemoBroker, appHas, askApp } from './bot-demo.js';
 import { engine, scriptStore, TEMPLATES } from './scripts.js';
 import { guideFor, plan } from './bot-guide.js';
@@ -603,11 +603,11 @@ export class BotPage {
 
   /** An open position as Binance's app shows it; a click opens its chart. */
   card(p) {
-    const b = this.bot, long = p.side === 'long', mark = b.engine.prices.get(p.symbol) ?? p.last, v = b.engine.profit(p), size = p.qty * mark, lev = p.lev || 1, margin = (p.qty * p.price) / lev, { stop, target, why } = levelsOf(p, b.state.config.safety, b.state.config.target), coin = p.symbol.replace(/USD[TC]$/, ''), liq = b.atBinance ? b.broker.account?.liq?.[p.symbol] : null;
+    const b = this.bot, long = p.side === 'long', mark = b.engine.prices.get(p.symbol) ?? p.last, v = b.engine.profit(p), size = p.qty * mark, lev = p.lev || 1, margin = (p.qty * p.price) / lev, { stop, target, why } = levelsOf(p, b.state.config.safety, b.state.config.target), coin = p.symbol.replace(/USD[TC]$/, ''), liq = b.atBinance ? b.broker.account?.liq?.[p.symbol] : null, sell = nextPart(p, b.state.config);
     const cell = (label, value, c = '', more = '') => `<div><small>${label}</small><b class="${c}">${value}</b>${more ? `<small>${more}</small>` : ''}</div>`, away = (x) => `${signed((x / mark - 1) * 100, 1)}%`;
-    return `<div class="bt-pos${this.view()?.state?.symbol === `BINANCEF:${p.symbol}` ? ' shown' : ''}" data-sym="${esc(p.symbol)}" tabindex="0" role="button" aria-label="Open the chart of ${esc(p.symbol)}"><div class="bt-ptop"><i class="${p.side}" title="${long ? 'Long' : 'Short'}">${long ? 'B' : 'S'}</i><b>${esc(p.symbol)}</b><span>Perp</span><span>${long ? 'Long' : 'Short'} ${lev}x</span>${p.rev ? '<span title="The opposite of the strategy\'s signal, which was strongly against Bitcoin">Reversed</span>' : ''}<button type="button" data-close="${esc(p.key)}">Close</button></div>
+    return `<div class="bt-pos${this.view()?.state?.symbol === `BINANCEF:${p.symbol}` ? ' shown' : ''}" data-sym="${esc(p.symbol)}" tabindex="0" role="button" aria-label="Open the chart of ${esc(p.symbol)}"><div class="bt-ptop"><i class="${p.side}" title="${long ? 'Long' : 'Short'}">${long ? 'B' : 'S'}</i><b>${esc(p.symbol)}</b><span>Perp</span><span>${long ? 'Long' : 'Short'} ${lev}x</span>${p.added ? `<span title="Bought because the first entry was winning">Entry ${p.added + 1}</span>` : ''}${p.rev ? '<span title="The opposite of the strategy\'s signal, which was strongly against Bitcoin">Reversed</span>' : ''}<button type="button" data-close="${esc(p.key)}">Close</button></div>
       <div class="bt-row big">${cell('PNL (USDT)', signed(v), cls(v))}${cell('ROI', `${signed((v / margin) * 100)}%`, cls(v))}</div>
-      <div class="bt-row">${cell('Size (USDT)', formatNumber(size, 2), '', `${formatNumber(p.qty, 4)} ${esc(coin)}`)}${cell('Margin (USDT)', formatNumber(margin, 2))}${target != null ? cell('Target', px(target), '', away(target)) : cell('Liq. price', liq ? px(liq) : '—')}</div>
+      <div class="bt-row">${cell('Size (USDT)', formatNumber(size, 2), '', `${formatNumber(p.qty, 4)} ${esc(coin)}`)}${cell('Margin (USDT)', formatNumber(margin, 2))}${target != null ? cell('Target', px(target), '', away(target)) : sell && !(liq && lev > 1) ? cell(`Sells ${b.state.config.part}% at`, px(sell), '', away(sell)) : cell('Liq. price', liq ? px(liq) : '—')}</div>
       <div class="bt-row">${cell('Entry price', px(p.price))}${cell('Mark price', px(mark))}${cell(why === 'Safety stop' ? 'Safety stop' : 'Stop', px(stop), '', away(stop))}</div>
       <small class="bt-foot">Open for ${span(Date.now() - p.t)}, since ${when(p.t)}</small></div>`;
   }
@@ -615,7 +615,7 @@ export class BotPage {
   /** The shown bot's entry and stop on the active chart. */
   lines() {
     const v = this.view(), d = this.drawn, b = this.bot, mine = v?.main && v.state?.symbol?.startsWith('BINANCEF:') ? b.state.positions.filter((p) => `BINANCEF:${p.symbol}` === v.state.symbol) : [];
-    const want = mine.flatMap((p) => { const { stop, target } = levelsOf(p, b.state.config.safety, b.state.config.target); return [[p.price, `Bot ${p.side}`, p.side === 'long' ? '#26C6DA' : '#FFA726', 2], [stop, 'Bot stop', '#EC5246', 1], ...(target ? [[target, 'Bot target', '#2BB38A', 1]] : [])]; }), sig = JSON.stringify(want);
+    const want = mine.flatMap((p) => { const { stop, target } = levelsOf(p, b.state.config.safety, b.state.config.target); return [[p.price, `Bot ${p.side}`, p.side === 'long' ? '#26C6DA' : '#FFA726', 2], [stop, 'Bot stop', '#EC5246', 1], ...(target ? [[target, 'Bot target', '#2BB38A', 1]] : nextPart(p, b.state.config) ? [[nextPart(p, b.state.config), `Bot sells ${b.state.config.part}%`, '#2BB38A', 1]] : [])]; }), sig = JSON.stringify(want);
     if (d?.main === v?.main && d?.sig === sig) return;
     for (const l of d?.lines || []) try { d.main.removePriceLine(l); } catch { /* that chart is gone */ }
     this.drawn = v?.main ? { main: v.main, sig, lines: want.map(([price, title, color, lineStyle]) => v.main.createPriceLine({ price, title, color, lineWidth: 1, lineStyle, axisLabelVisible: true })) } : null;
@@ -683,13 +683,13 @@ export class BotPage {
     const each = eq * (c.size / 100) * c.leverage;
     return `<h4>Settings${this.bot.on ? ' <span class="bt-note">(stop the bot to change them)</span>' : ''}</h4><div class="bt-plan" style="margin-bottom:14px"><h4>How it will run</h4>${plan(c, eq)}</div><div class="bt-form">
       ${pick('strategy', 'Strategy', list.map((x) => [x.id, x.label.replace(/^Strategy: /, '')]))}${pick('tf', 'Timeframe', Object.keys(FRAMES).map((f) => [f, f.toUpperCase()]))}
-      ${num('balance', 'Starting balance (USDT)', 100)}${num('size', 'Margin per trade (% of balance)', 1)}${num('leverage', 'Leverage', 1)}${num('max', 'Coins open at once, at most', 1)}${num('safety', 'Safety stop (% price move)', 1)}${num('target', 'Take profit (% price move, 0: off)', 5)}${num('dayLoss', 'Stop for the day at a loss of %', 1)}${num('floor', 'Total loss limit (USDT, 0: off)', 10)}
-      <p class="bt-note wide">Each trade is about ${formatNumber(each, 2)} USDT; with ${c.max} coins open that is ${fixed(Math.min(c.leverage, (c.size * c.leverage * c.max) / 100), 1)}× your balance.</p>
+      ${num('balance', 'Starting balance (USDT)', 100)}${num('size', 'Margin per trade (% of balance)', 1)}${num('leverage', 'Leverage', 1)}${num('max', 'Coins open at once, at most', 1)}${num('safety', 'Safety stop (% price move)', 1)}${num('target', 'Take profit, all of it (% price move, 0: off)', 5)}${num('part', 'Sell part of a winner (% of it, 0: off)', 5)}${c.part > 0 ? num('partAt', 'Sell the part at (% price move)', 5) : ''}${num('idle', 'Close when sideways for (days, 0: off)', 1)}${c.idle > 0 ? num('idleAt', 'Sideways: only after a gain of (%)', 5) : ''}${num('adds', 'Add to a winning long, times (0: off)', 1)}${c.adds > 0 ? num('addAt', 'Add again every (% above the last entry)', 1) : ''}${num('dayLoss', 'Stop for the day at a loss of %', 1)}${num('floor', 'Total loss limit (USDT, 0: off)', 10)}
+      <p class="bt-note wide">Each trade is about ${formatNumber(each, 2)} USDT; with ${c.max} coins open that is ${fixed(Math.min(c.leverage, (c.size * c.leverage * c.max) / 100), 1)}× your balance${c.adds > 0 ? `, and up to ${fixed(Math.min(c.leverage, (c.size * c.leverage * c.max * (c.adds + 1)) / 100), 1)}× if all of them are added to` : ''}.</p>
       ${pick('source', 'Coins', Object.entries(SOURCES))}${c.source === 'volume' || c.source === 'gainers' ? num('top', 'How many coins', 10) : ''}${pick('btc', 'Bitcoin filter', [['off', 'Off'], ['strong', 'Skip trades strongly against it'], ['reverse', 'Reverse trades strongly against it'], ['any', 'Only trade with it']])}${pick('order', 'Which trades go first', Object.entries(ORDERS))}
       ${c.source !== 'list' ? '' : `<label class="wide">My coins (Binance Futures)<textarea class="field" data-c="coins" spellcheck="false"${off}>${c.coins.map((s) => s.replace(/USDT$/, '')).join(', ')}</textarea></label>
       <div class="wide" style="display:flex;flex-wrap:wrap;gap:8px"><button type="button" class="btn-ghost" data-do="coins-main"${off}>15 large coins</button><button type="button" class="btn-ghost" data-do="coins-list"${off}>From my watchlist</button></div>`}
-      <div class="wide"><button type="button" class="btn-ghost" data-do="tested"${off}>Use the tested settings</button></div>
-      ${check('shorts', 'Also go short, if the strategy does')}${check('join', 'Join trades already running when I start')}
+      <div class="wide"><button type="button" class="btn-ghost" data-do="tested"${off}>Use the tested settings</button> <button type="button" class="btn-ghost" data-do="few"${off} title="Watches the 8 most traded coins and opens at most 5, with WaveTrend + EMA 200 on 4H, and adds to longs that keep rising">Use the 5-coin settings</button></div>
+      ${c.part > 0 ? check('partMore', `Sell a part again at every further ${c.partAt}%`) : ''}${check('shorts', 'Also go short, if the strategy does')}${check('join', 'Join trades already running when I start')}
       <label class="check"><input type="checkbox" data-o="sound"${this.opts.sound ? ' checked' : ''}>Sound on a trade</label><label class="check"><input type="checkbox" data-o="popup"${this.opts.popup ? ' checked' : ''}>Notification on a trade</label>
       ${/Windows/.test(navigator.userAgent) ? '<p class="bt-note wide">Let the PC sleep and wake for each candle: <button type="button" class="bt-link" data-do="wake">see how</button></p>' : ''}</div>${this.fundsHtml()}`;
   }
@@ -771,7 +771,7 @@ export class BotPage {
   sure(bot) {
     const problem = bot.problem(), c = bot.state.config, each = (bot.engine.equity * c.size * c.leverage) / 100;
     if (problem) { bot.error = problem; this.paint(); return false; }
-    return askConfirm(`Start with REAL MONEY? ${bot.chosen()?.label.replace(/^Strategy: /, '')}, ${c.tf.toUpperCase()}, ${bot.coinsText()}. About ${formatNumber(each, 2)} USDT per trade at ${c.leverage}x, up to ${c.max} at once. A trade that hits its safety stop loses about ${formatNumber((each * c.safety) / 100, 2)} USDT. In the tests this kind of strategy lost most of its trades and fell 30 to 45% at times. You can lose this money.`, { ok: 'Start with real money' });
+    return askConfirm(`Start with REAL MONEY? ${bot.chosen()?.label.replace(/^Strategy: /, '')}, ${c.tf.toUpperCase()}, ${bot.coinsText()}. About ${formatNumber(each, 2)} USDT per trade at ${c.leverage}x, up to ${c.max} at once. A trade that hits its safety stop loses about ${formatNumber((each * c.safety) / 100, 2)} USDT. In the tests this kind of strategy lost most of its trades, fell 30 to 60% at times, and lost money from May 2025 to December 2026. You can lose this money.`, { ok: 'Start with real money' });
   }
 
   /** One position closed by hand. */
@@ -833,7 +833,7 @@ export class BotPage {
       this.tab = 'live';
       bot.start();
     } else if (what === 'stop') this.bot.stop();
-    else if (what === 'close-all') { if (await askConfirm(`Close all ${this.bot.state.positions.length} positions of this bot at the price of now?`, { ok: 'Close all' })) { await bot.compare(true); await bot.engine.closeAll(); await bot.compare(true); bot.save(true); this.paint(); } } else if (what === 'tested') this.bot.setConfig({ ...BOT_DEFAULTS, balance: this.bot.state.config.balance }); else if (what === 'coins-main') this.bot.setConfig({ coins: BOT_DEFAULTS.coins });
+    else if (what === 'close-all') { if (await askConfirm(`Close all ${this.bot.state.positions.length} positions of this bot at the price of now?`, { ok: 'Close all' })) { await bot.compare(true); await bot.engine.closeAll(); await bot.compare(true); bot.save(true); this.paint(); } } else if (what === 'few') this.bot.setConfig({ ...BOT_DEFAULTS, ...FEW_COINS, balance: this.bot.state.config.balance, floor: this.bot.state.config.floor }); else if (what === 'tested') this.bot.setConfig({ ...BOT_DEFAULTS, balance: this.bot.state.config.balance }); else if (what === 'coins-main') this.bot.setConfig({ coins: BOT_DEFAULTS.coins });
     else if (what === 'coins-list') {
       const coins = this.watchlist().filter((s) => /^BINANCEF?:.+(USDT|USDC)$/.test(s)).map((s) => s.replace(/^BINANCEF?:/, ''));
       if (coins.length) this.bot.setConfig({ coins }); else this.toast('No Binance coins in this watchlist');

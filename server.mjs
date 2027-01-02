@@ -14,7 +14,7 @@ import { gzipSync } from 'node:zlib';
 import { fetchUsList } from './lib/market-lists.mjs';
 import { siteFetch } from './lib/chromium-fetch.mjs';
 import { cleanSpikes, fixFxDailyCloses, fixFxIntradayBars, isStaleHistory, spliceFreshTail } from './lib/clean-bars.mjs';
-import { technicals, buildRow, insights } from './lib/screener.mjs';
+import { technicals, buildRow, insights, markFallen } from './lib/screener.mjs';
 import { parseFeed, buildNameIndex, buildStories, rankStories, CRYPTO } from './lib/news.mjs';
 import { parseFomc, shapeEcon, shapeEarnings } from './lib/calendar.mjs';
 import { MARKETS, MARKET_ORDER, FX_FALLBACK, usCountries, quoteCapUsd, shapeIntlEarnings, shapeListings, mergeMarkets } from './lib/markets.mjs';
@@ -966,6 +966,7 @@ async function screener(market = 'us') {
     return row;
   });
   const info = insights(rows);
+  markFallen(rows);
   for (const r of rows) { delete r.sma50; delete r.sma200; delete r.hi52; delete r.lo52; delete r.hi20; delete r.lo20; }
   const techTotal = Math.min(TECH_SIZE, symbols.length);
   const body = gzipSync(JSON.stringify({

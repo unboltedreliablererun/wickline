@@ -1,8 +1,8 @@
 // Tests for the stock screener: metrics, signals, insights (lib/screener.mjs) and the
 // ideas/filters/sorting in the panel (public/js/screener.js).
 import assert from 'node:assert/strict';
-import { rsi, technicals, signals, buildRow, insights } from '../lib/screener.mjs';
-import { applyScreen, IDEAS, fmtCap } from '../public/js/screener.js';
+import { rsi, technicals, signals, buildRow, insights, fallFacts, markFallen } from '../lib/screener.mjs';
+import { applyScreen, IDEAS, fmtCap, STAGES } from '../public/js/screener.js';
 
 let failed = 0;
 const test = (name, fn) => {
@@ -173,6 +173,49 @@ test('no volume yet means unknown, not zero relative volume', () => {
   assert.equal(r.v, null);
   assert.equal(r.rv, null);
   assert.equal(r.av, 1e6);
+});
+
+// A fall in two legs: hard to 60, a bounce to 75, then slowly to `end`.
+const line = (from, to, n) => Array.from({ length: n }, (_, i) => from + ((to - from) * (i + 1)) / n + (i % 2 ? 0.4 : -0.4));
+const twoLegs = [...line(90, 120, 160), ...line(120, 60, 20), ...line(60, 75, 6), ...line(75, 58, 18)];
+
+test('fallFacts: a lower low with a higher RSI is weaker selling; the first low is not', () => {
+  assert.equal(fallFacts([1, 2, 3]), null);
+  const first = fallFacts(twoLegs.slice(0, 180));
+  assert.ok(!first.weaker && first.lowAgo <= 1 && first.back50 === null, JSON.stringify(first));
+  const second = fallFacts(twoLegs);
+  assert.ok(second.weaker && second.lowAgo <= 1, JSON.stringify(second));
+});
+
+test('fallFacts: counts the sessions since the close went back above its 50-day average', () => {
+  const up = [...twoLegs, ...line(58, 100, 20)];
+  const k = fallFacts(up).back50;
+  assert.ok(k > 0 && k < 20, `back50 ${k}`);
+  assert.equal(fallFacts(up.slice(0, up.length - k)).back50, 0);
+  assert.equal(fallFacts(up.slice(0, up.length - k - 1)).back50, null);
+});
+
+test('markFallen: stages, peers and only stocks 30% under their high', () => {
+  const row = (s, h52, d50, facts, ind = 'Chips') => ({ s, h52, d50, facts, ind });
+  const rows = [row('A', -50, -10, { lowAgo: 2, weaker: false, back50: null }), row('B', -45, -5, { lowAgo: 1, weaker: true, back50: null }), row('C', -40, 3, { lowAgo: 30, weaker: false, back50: 4 }),
+    row('D', -35, -2, { lowAgo: 25, weaker: false, back50: null }), row('E', -10, 5, { lowAgo: 20, weaker: false, back50: 9 }), row('F', -60, -9, null)];
+  markFallen(rows);
+  assert.deepEqual(rows.map((r) => r.fall?.stage), [0, 2, 3, 1, undefined, undefined]);
+  assert.equal(rows[2].fall.ago, 4);
+  assert.ok(rows[0].fall.peers && rows[1].fall.peers && !rows[3].fall.peers);
+  assert.ok(rows.every((r) => !('facts' in r)));
+});
+
+test('the fallen list: furthest stage first, then the largest; industry and stage filters', () => {
+  const r = (s, stage, m, ind) => ({ s, m, p: 50, v: 1e7, av: 1e7, sec: 'Technology', ind, sig: [], fall: stage == null ? undefined : { stage } });
+  const rows = [r('A', 0, 9e10, 'Chips'), r('B', 2, 2e10, 'Chips'), r('C', 2, 8e10, 'Software'), r('D', 3, 3e10, 'Chips'), r('E', null, 9e11, 'Chips')];
+  const list = (o) => applyScreen(rows, { idea: 'fallen', ...o }).map((x) => x.s).join('');
+  assert.equal(list({}), 'DCBA');
+  assert.equal(list({ ind: 'Chips' }), 'DBA');
+  assert.equal(list({ stage: '2' }), 'CB');
+  assert.equal(list({ stage: '0' }), 'A');
+  assert.equal(applyScreen(rows, { idea: 'all', stage: '2' }).length, 5); // the stage belongs to this list only
+  assert.equal(STAGES.length, 4);
 });
 
 console.log(failed ? `\n${failed} failed` : '\nall passed');

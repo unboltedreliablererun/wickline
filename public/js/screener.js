@@ -9,6 +9,8 @@ import { $, esc, store, formatVolume, fixed, copyText } from './util.js';
 import { t, locale } from './i18n.js';
 import { appZone, instantText } from './time-display.js';
 import { CryptoScreener } from './crypto-screener.js';
+import { momentOf, TYPES } from './event-moves.js';
+import { logged, activeEvent, eventIdeas, eventOptions, eventTag, sinceText } from './screener-events.js';
 import { groupName as sectorName, MARKETS as HEATMAP_MARKETS, tileCode } from './heatmap.js';
 
 /** Markets: the heatmap's stock markets ('us' is every US-listed stock; the others, a market's largest companies). */
@@ -20,6 +22,8 @@ const marketDefaults = (id) => (id === 'us' ? { cap: 2e9, vol: 5e5 } : { cap: 0,
 const has = (r, ...tags) => tags.some((g) => r.sig.includes(g));
 const between = (v, lo, hi) => v != null && v >= lo && v <= hi;
 
+const EVENT_MOVE = 5; // % since an event that earns a stock its tag
+
 /** Ready-made screens. sort: [column, direction] (-1 = largest first). */
 export const IDEAS = [
   { id: 'gainers', label: t('sc.idea.gainers'), hint: t('sc.idea.gainersHint'), filter: (r) => r.c > 0, sort: ['c', -1] },
@@ -30,7 +34,9 @@ export const IDEAS = [
   { id: 'uptrend', label: t('sc.idea.uptrend'), hint: t('sc.idea.uptrendHint'), filter: (r) => has(r, 'uptrend') && between(r.rsi, 50, 70), sort: ['r1m', -1] },
   { id: 'downtrend', label: t('sc.idea.downtrend'), hint: t('sc.idea.downtrendHint'), filter: (r) => has(r, 'downtrend'), sort: ['r1m', 1] },
   { id: 'oversold', label: t('sc.idea.oversold'), hint: t('sc.idea.oversoldHint'), filter: (r) => has(r, 'oversold'), sort: ['rsi', 1] },
+  { id: 'fallen', label: 'Fallen big names', hint: 'Large companies 30% or more under their 52-week high, those that may be turning first', cap: 1e10, filter: (r) => !!r.fall, sort: ['stage', -1] },
   { id: 'overbought', label: t('sc.idea.overbought'), hint: t('sc.idea.overboughtHint'), filter: (r) => has(r, 'overbought'), sort: ['rsi', -1] },
+  ...eventIdeas(EVENT_MOVE),
   { id: 'gaps', label: t('sc.idea.gaps'), hint: t('sc.idea.gapsHint'), filter: (r) => has(r, 'gap-up', 'gap-down'), sort: ['gapAbs', -1] },
   { id: 'crosses', label: t('sc.idea.crosses'), hint: t('sc.idea.crossesHint'), filter: (r) => has(r, 'golden-cross', 'death-cross'), sort: ['d50', -1] },
   { id: 'earnings', label: t('sc.idea.earnings'), hint: t('sc.idea.earningsHint'), filter: (r) => has(r, 'earnings'), sort: ['er', 1] },
@@ -55,6 +61,20 @@ const TAGS = {
   oversold: [t('sc.idea.oversold'), 'info'], overbought: [t('sc.idea.overbought'), 'info'], 'unusual-volume': [t('common.volume'), 'info'],
   'gap-up': [t('sc.tag.gapUp'), 'up'], 'gap-down': [t('sc.tag.gapDown'), 'down'], earnings: [t('sc.tag.earnings'), 'info'],
 };
+
+/** Stages of a fall (lib/screener.mjs, markFallen) → [label, tone, what it means]. */
+export const STAGES = [
+  ['Still falling', 'down', 'Made a new low in the last 10 sessions'],
+  ['No turn yet', 'info', 'No new low for over 10 sessions, but still under its 50-day average'],
+  ['Selling is weakening', 'info', 'Its latest low was lower than the one before, but with a higher RSI: it fell with less force'],
+  ['Back above 50-day average', 'up', 'The price is above its average of the last 50 sessions again'],
+];
+const sessions = (n) => (n === 0 ? 'today' : `${n} session${n === 1 ? '' : 's'} ago`);
+function fallTags(r) {
+  const [label, tone, what] = STAGES[r.fall.stage], ago = r.fall.ago;
+  const when = ago == null ? '' : r.fall.stage === 3 ? ` Crossed it ${sessions(ago)}.` : ` Lowest close: ${sessions(ago)}.`;
+  return `<span class="sc-tag ${tone}" title="${esc(`${what}.${when}`)}">${esc(label)}</span>${r.fall.peers ? '<span class="sc-tag info" title="Most of its industry stopped falling clearly earlier">Industry holding up</span>' : ''}`;
+}
 
 const pct = (v, d = 2) => (v == null ? '—' : `${v > 0 ? '+' : v < 0 ? '−' : ''}${fixed(Math.abs(v), d)}%`);
 const cls = (v) => (v > 0 ? 'up' : v < 0 ? 'down' : '');
@@ -81,22 +101,23 @@ function tag(r, id) {
  * Rows that pass an idea and the filters, sorted. Exported for tests. fx: dollars per unit of the
  * market caps' currency (the size filter is in dollars); null when unknown, which skips that filter.
  */
-export function applyScreen(rows, { idea = 'gainers', cap = 0, vol = 0, sector = '', priceMin = 0, fx = 1 } = {}, sort = null) {
+export function applyScreen(rows, { idea = 'gainers', cap = 0, vol = 0, sector = '', ind = '', stage = '', priceMin = 0, fx = 1 } = {}, sort = null) {
   const def = IDEAS.find((x) => x.id === idea) || IDEAS[0];
   const [key, dir] = sort || def.sort;
-  const val = (r) => (key === 'gapAbs' ? Math.abs(r.gap ?? 0) : key === 'sig' ? r.sig.length : r[key]);
+  const val = (r) => (key === 'gapAbs' ? Math.abs(r.gap ?? 0) : key === 'stage' || (key === 'sig' && def.id === 'fallen') ? r.fall?.stage : key === 'sig' ? r.sig.length : r[key]);
   return rows
-    .filter((r) => (!cap || fx == null || (r.m || 0) * fx >= cap) && ((r.av ?? r.v) || 0) >= vol && (!sector || r.sec === sector) && (r.p || 0) >= priceMin && def.filter(r))
+    .filter((r) => (!cap || fx == null || (r.m || 0) * fx >= cap) && ((r.av ?? r.v) || 0) >= vol && (!sector || r.sec === sector) && (!ind || r.ind === ind) && (def.id !== 'fallen' || stage === '' || r.fall?.stage === Number(stage)) && (r.p || 0) >= priceMin && def.filter(r))
     .sort((a, b) => {
       const x = val(a), y = val(b);
       if (x == null && y == null) return 0;
       if (x == null) return 1; // missing values last, whatever the direction
       if (y == null) return -1;
-      return typeof x === 'string' ? dir * x.localeCompare(y) : dir * (x - y);
+      return typeof x === 'string' ? dir * x.localeCompare(y) : dir * (x - y) || (def.id === 'fallen' ? (b.m || 0) - (a.m || 0) : 0);
     });
 }
 
 const ROWS = 300;
+const FALLEN_NOTE = 'A watchlist, not a buy signal. When tested on the 100 most traded US stocks of 2010–2017, every stage did about the same: roughly 60% stood higher three months later, and 43–50% first fell 10% or more.';
 
 export class Screener {
   constructor({ onPick, getActiveSymbol }) {
@@ -235,6 +256,19 @@ export class Screener {
     this.timer = setTimeout(() => this.load(), busy ? 15000 : 60000);
   }
 
+  /** The closes before the picked event, to show every stock's move since; asked again while the metrics still come in. */
+  async loadSince() {
+    const ev = this.since, done = this.data?.tech.done;
+    if (!ev || !done || this.sinceAsk === `${ev.id}|${momentOf(ev)}|${done}|${this.state.market}`) return;
+    this.sinceAsk = `${ev.id}|${momentOf(ev)}|${done}|${this.state.market}`;
+    const ask = this.sinceAsk;
+    try {
+      const r = await fetch(apiUrl(`api/screener/since?t=${momentOf(ev)}`)), j = await r.json();
+      if (!r.ok) throw new Error(j.error);
+      if (ask === this.sinceAsk) { this.base = j.base; this.baseOf = ev.id; this.render(); }
+    } catch { if (ask === this.sinceAsk) this.sinceAsk = null; /* the next refresh asks again */ }
+  }
+
   save() { store.set('screener', this.state); }
 
   onChange(e) {
@@ -242,7 +276,7 @@ export class Screener {
     if (!k) return;
     if (k === 'market') {
       const m = e.target.value;
-      Object.assign(this.state, { market: m, sector: '', priceMin: 0 }, marketDefaults(m));
+      Object.assign(this.state, { market: m, sector: '', ind: '', priceMin: 0 }, marketDefaults(m));
       this.save();
       this.sort = null;
       this.limit = ROWS;
@@ -253,7 +287,10 @@ export class Screener {
       this.load();
       return;
     }
-    this.state[k] = k === 'sector' ? e.target.value : Number(e.target.value) || 0;
+    this.state[k] = k === 'sector' || k === 'ind' || k === 'stage' || k === 'since' ? e.target.value : Number(e.target.value) || 0;
+    if (k === 'sector') this.state.ind = '';
+    if (k === 'since') this.sort = e.target.value && e.target.value !== 'none' && !['evup', 'evdown'].includes(this.state.idea) ? ['se', -1] : null;
+    if (k === 'cap') delete this.state.capBefore;
     this.save();
     this.selected = -1;
     this.render();
@@ -261,9 +298,9 @@ export class Screener {
 
   onClick(e) {
     const idea = e.target.closest('[data-idea]');
-    if (idea) { this.state.idea = idea.dataset.idea; this.sort = null; this.limit = ROWS; this.selected = -1; this.save(); this.render(); return; }
+    if (idea) { this.setIdea(idea.dataset.idea); this.sort = null; this.limit = ROWS; this.selected = -1; this.save(); this.render(); return; }
     const sector = e.target.closest('[data-sector]');
-    if (sector) { this.state.sector = this.state.sector === sector.dataset.sector ? '' : sector.dataset.sector; this.save(); this.render(); return; }
+    if (sector) { this.state.sector = this.state.sector === sector.dataset.sector ? '' : sector.dataset.sector; this.state.ind = ''; this.save(); this.render(); return; }
     if (e.target.closest('[data-more]')) { this.limit = Infinity; this.render(); return; }
     const copy = e.target.closest('[data-copy]');
     if (copy) { this.copySymbols(copy); return; }
@@ -277,6 +314,14 @@ export class Screener {
     }
     const row = e.target.closest('[data-row]');
     if (row) this.pick(Number(row.dataset.row));
+  }
+
+  /** An idea with a company size of its own sets that filter; leaving the idea puts the old one back. */
+  setIdea(id) {
+    const st = this.state, own = IDEAS.find((x) => x.id === id)?.cap;
+    if (st.capBefore != null) { st.cap = st.capBefore; delete st.capBefore; }
+    st.idea = id;
+    if (own && st.cap < own) { st.capBefore = st.cap; st.cap = own; }
   }
 
   /** Copies every match's symbol (not just the drawn rows), one per line. */
@@ -313,12 +358,27 @@ export class Screener {
     const d = this.data;
     if (!d || !this.isOpen) return;
     const st = this.state;
+    const log = logged();
+    this.since = activeEvent(log.items, st.since, st.idea);
+    const base = this.since && this.baseOf === this.since.id ? this.base : null;
+    for (const r of d.rows) {
+      const [before, first] = base?.[r.s] || [];
+      r.se = before > 0 && r.p > 0 ? (r.p / before - 1) * 100 : null;
+      r.ef = before > 0 && first > 0 ? (first / before - 1) * 100 : null;
+    }
+    if (!this.since && this.sort?.[0] === 'se') this.sort = null;
+    this.loadSince();
+    const columns = this.since ? COLUMNS.toSpliced(3, 0, ['se', 'Since event']) : COLUMNS;
     const all = applyScreen(d.rows, { ...st, fx: d.fx === undefined ? 1 : d.fx }, this.sort);
     const capCur = d.capCur || 'USD';
     this.all = all;
     this.shown = all.slice(0, this.limit);
     const sort = this.sort || IDEAS.find((x) => x.id === st.idea).sort;
     const sectors = [...new Set(d.rows.map((r) => r.sec).filter(Boolean))].sort();
+    const inds = new Map(); // the industries of the picked sector, with their number of stocks
+    for (const r of d.rows) if (r.ind && (!st.sector || r.sec === st.sector)) inds.set(r.ind, (inds.get(r.ind) || 0) + 1);
+    if (st.ind && !inds.has(st.ind)) inds.set(st.ind, 0);
+    const fallen = st.idea === 'fallen';
     const active = this.getActiveSymbol?.();
     const i = d.insights;
     const breadth = i.up + i.down ? Math.round((i.up / (i.up + i.down)) * 100) : 50;
@@ -332,13 +392,13 @@ export class Screener {
           return `<td class="sc-sym" title="${esc([code !== r.s && r.s, r.n, r.sec && sectorName(r.sec), r.ind].filter(Boolean).join(' · '))}"><b>${esc(code)}</b><span>${esc(r.n || '')}</span></td>`;
         }
         case 'p': return `<td>${r.p != null ? r.p.toLocaleString(locale, { maximumFractionDigits: r.p < 1 ? 4 : 2, minimumFractionDigits: 2 }) : '—'}</td>`;
-        case 'c': case 'd50': case 'd200': case 'h52': case 'r1m': return `<td class="${cls(r[key])}">${pct(r[key])}</td>`;
+        case 'se': case 'c': case 'd50': case 'd200': case 'h52': case 'r1m': return `<td class="${cls(r[key])}">${pct(r[key])}</td>`;
         case 'rv': return `<td class="${r.rv >= 2 ? 'hot' : ''}">${r.rv != null ? `${fixed(r.rv, 2)}×` : '—'}</td>`;
         case 'v': return `<td>${r.v != null ? formatVolume(r.v) : '—'}</td>`;
         case 'm': return `<td>${fmtCap(r.m, capCur)}</td>`;
         case 'rsi': return `<td class="${r.rsi > 70 ? 'down' : r.rsi < 30 ? 'up' : ''}">${r.rsi != null ? r.rsi.toFixed(0) : '—'}</td>`;
         case 'sec': return `<td class="sc-sec">${esc(sectorName(r.sec))}</td>`;
-        case 'sig': return `<td class="sc-tags">${r.sig.slice(0, 3).map((id) => tag(r, id)).join('')}</td>`;
+        case 'sig': return `<td class="sc-tags">${eventTag(r, this.since, EVENT_MOVE)}${log.own.has(r.s) ? `<span class="sc-tag info" title="${esc(`${log.own.get(r.s).name} (${log.own.get(r.s).date}, event log)`)}">${esc(TYPES[log.own.get(r.s).type])}</span>` : ''}${fallen && r.fall ? fallTags(r) : ''}${r.sig.slice(0, fallen ? 1 : this.since ? 2 : 3).map((id) => tag(r, id)).join('')}</td>`;
         default: return '<td></td>';
       }
     };
@@ -372,16 +432,21 @@ export class Screener {
         <select class="select" data-f="cap" aria-label="${esc(t('sc.capLabel'))}">${option(CAPS, st.cap)}</select>
         <select class="select" data-f="vol" aria-label="${esc(t('sc.volLabel'))}">${option(VOLS, st.vol)}</select>
         <select class="select" data-f="sector" aria-label="${esc(t('sc.sectorLabel'))}"><option value="">${t('sc.allSectors')}</option>${sectors.map((s) => `<option value="${esc(s)}"${s === st.sector ? ' selected' : ''}>${esc(sectorName(s))}</option>`).join('')}</select>
+        ${inds.size ? `<select class="select" data-f="ind" aria-label="Industry" title="Industry"><option value="">All industries</option>${[...inds.keys()].sort().map((x) => `<option value="${esc(x)}"${x === st.ind ? ' selected' : ''}>${esc(x)}</option>`).join('')}</select>` : ''}
+        ${fallen ? `<select class="select" data-f="stage" aria-label="Stage" title="How far the fall has come"><option value="">All stages</option>${STAGES.map(([label], n) => `<option value="${n}"${String(st.stage ?? '') === String(n) ? ' selected' : ''}>${esc(label)}</option>`).reverse().join('')}</select>` : ''}
+        ${log.items.length ? `<select class="select" data-f="since" aria-label="Move since an event" title="How far every stock went since an event of your event log (News, Event log). Events of the past year.">${eventOptions(log.items, st.since)}</select>` : ''}
         <label class="sc-price">${t('sc.priceMin')} <input type="number" min="0" step="1" data-f="priceMin" value="${Number(st.priceMin) || ''}" placeholder="0"></label>
         <span class="muted sc-count">${count}</span>
         ${all.length ? `<button class="sc-stat link" data-copy title="${esc(t('sc.copyTitle', { n: all.length.toLocaleString(locale) }))}">${t('sc.copy')}</button>` : ''}
         <span class="spacer"></span>
         <span class="muted sc-updated">${d.limited ? `${t('sc.limited')} · ` : ''}${t('sc.updated', { time: updated })}${techNote}</span>
       </div>
+      ${this.since ? `<div class="sc-note">${sinceText(this.since, all, base)}</div>` : ''}
+      ${fallen ? `<div class="sc-note">${FALLEN_NOTE}</div>` : ''}
       <div class="sc-table-wrap" tabindex="0" aria-label="${esc(t('sc.tableLabel'))}">
         ${this.shown.length ? `<table class="sc-table">
-          <thead><tr>${COLUMNS.map(([k, label]) => `<th data-sort="${k}" class="${sort[0] === k ? `sorted ${sort[1] > 0 ? 'asc' : 'desc'}` : ''}">${label}</th>`).join('')}</tr></thead>
-          <tbody>${this.shown.map((r, n) => `<tr data-row="${n}" class="${r.s === active ? 'current ' : ''}${n === this.selected ? 'active' : ''}">${COLUMNS.map(([k]) => cell(r, k)).join('')}</tr>`).join('')}</tbody>
+          <thead><tr>${columns.map(([k, label]) => `<th data-sort="${k}" class="${sort[0] === k ? `sorted ${sort[1] > 0 ? 'asc' : 'desc'}` : ''}">${label}</th>`).join('')}</tr></thead>
+          <tbody>${this.shown.map((r, n) => `<tr data-row="${n}" class="${r.s === active ? 'current ' : ''}${n === this.selected ? 'active' : ''}">${columns.map(([k]) => cell(r, k)).join('')}</tr>`).join('')}</tbody>
         </table>` : `<div class="st-empty"><b>${t('sc.noMatch')}</b><span>${t('sc.noMatchHint')}</span></div>`}
       </div>`;
     const wrap = this.body.querySelector('.sc-table-wrap');

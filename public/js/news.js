@@ -8,6 +8,8 @@ import { $, esc, store, fixed } from './util.js';
 import { fmtCap } from './screener.js';
 import { t, locale } from './i18n.js';
 import { appZone, instantText } from './time-display.js';
+import { EventLog } from './event-log.js';
+import { toSymbol } from './event-moves.js';
 
 const NEWS_EVERY = 30000;
 const CALENDAR_EVERY = 60000;
@@ -107,6 +109,18 @@ export class NewsPanel {
     if (!Array.isArray(this.state.countries)) this.state.countries = DEFAULT_COUNTRIES;
     this.pickOpen = false; // the calendar's country list
 
+    // The event log has a body of its own, next to the news.
+    const logBody = document.createElement('div');
+    logBody.className = 'ev-body';
+    logBody.hidden = true;
+    this.body.after(logBody);
+    this.events = new EventLog({ body: logBody, onPick });
+    this.tabs = document.createElement('div');
+    this.tabs.className = 'st-tabs';
+    this.tabs.setAttribute('role', 'tablist');
+    this.tabs.innerHTML = '<button role="tab" data-nwtab="news">Headlines</button><button role="tab" data-nwtab="log" title="Big events, and how far stocks and coins went after each">Event log</button>';
+    this.el.querySelector('.ed-title').after(this.tabs);
+
     // Close the country list on a click outside it, or Escape.
     document.addEventListener('pointerdown', (e) => {
       if (this.pickOpen && !e.target.closest('.nw-pop, .nw-pick')) this.setPick(false);
@@ -152,6 +166,7 @@ export class NewsPanel {
     this.loadNews();
     this.loadCalendar();
     // Keep "in 2h 14m" and "5m ago" current between refreshes.
+    this.showTab();
     clearInterval(this.clock);
     this.clock = setInterval(() => this.renderClock(), 15000);
   }
@@ -169,6 +184,15 @@ export class NewsPanel {
   }
 
   toggle() { if (this.isOpen) this.close(); else this.open(); }
+
+  showTab(tab = this.state.tab) {
+    const log = tab === 'log';
+    if (this.state.tab !== tab) { this.state.tab = tab; this.save(); }
+    this.tabs.querySelectorAll('[data-nwtab]').forEach((b) => { const on = (b.dataset.nwtab === 'log') === log; b.classList.toggle('on', on); b.setAttribute('aria-selected', String(on)); });
+    this.body.hidden = log;
+    this.events.body.hidden = !log;
+    if (log) this.events.show(); else this.events.hide();
+  }
 
   /** Called when the active chart changes: the symbol tab follows it. */
   syncSymbol() {
@@ -260,6 +284,18 @@ export class NewsPanel {
   }
 
   onClick(e) {
+    const tab = e.target.closest('[data-nwtab]');
+    if (tab) { this.showTab(tab.dataset.nwtab); return; }
+    if (e.target.closest('.ev-body')) return; // event-log.js
+    const note = e.target.closest('[data-log]');
+    if (note) {
+      const s = [...(this.news?.stories || []), ...(this.symbolNews?.stories || [])].find((x) => x.id === note.dataset.log);
+      if (!s) return;
+      this.showTab('log');
+      const full = (this.state.view === 'symbol' ? this.symbolNews : this.news)?.quotes?.[s.tickers[0]]?.full || '';
+      this.events.add({ name: s.title, t: s.t, date: new Date(s.t * 1000).toISOString().slice(0, 10), link: s.link, symbol: s.tickers.length ? toSymbol(full.startsWith('YAHOO:') || !full ? s.tickers[0] : full) : '', type: s.tickers.length ? 'company' : 'other' });
+      return;
+    }
     const tk = e.target.closest('[data-full]');
     if (tk) { e.preventDefault(); this.onPick(tk.dataset.full); return; }
     const view = e.target.closest('[data-view]');
@@ -323,7 +359,7 @@ export class NewsPanel {
         <span class="nw-time" data-t="${s.t}" title="${esc(new Date(s.t * 1000).toLocaleString(locale))}">${ago(s.t, now)}</span>
         <div class="nw-main">
           <a class="nw-title" href="${/^https?:\/\//.test(s.link) ? esc(s.link) : '#'}" target="_blank" rel="noopener noreferrer" title="${esc(t('news.openArticle'))}">${symbolView ? '' : flag}${esc(s.title)}</a>
-          <div class="nw-meta"><span class="nw-src">${esc(s.source)}</span>${s.sources.length > 1 ? `<span class="nw-more" title="${esc(also)}">${t('news.moreSources', { n: s.sources.length - 1 })}</span>` : ''}${s.tickers.map((tk) => this.chip(tk, data.quotes)).join('')}</div>
+          <div class="nw-meta"><span class="nw-src">${esc(s.source)}</span>${s.sources.length > 1 ? `<span class="nw-more" title="${esc(also)}">${t('news.moreSources', { n: s.sources.length - 1 })}</span>` : ''}${s.tickers.map((tk) => this.chip(tk, data.quotes)).join('')}<button class="ev-note" data-log="${esc(s.id)}" title="Note this in the event log">Log</button></div>
         </div>
       </div>`;
     };

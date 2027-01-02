@@ -13,6 +13,7 @@ import { EXCHANGES } from './crypto-screener.js';
 import { chime, popUp } from './alerts.js';
 import { showWakeHelp } from './wake-help.js';
 import { later } from './background-timer.js';
+import { cleanLog, dayOf } from './event-moves.js';
 import { askConfirm } from './confirm-dialog.js';
 import { downloadFile } from './csv.js';
 import { $, esc, store, fixed, formatNumber, smartDecimals } from './util.js';
@@ -371,6 +372,7 @@ class Bot {
       } catch { missing.push(symbol); }
     }
     return { app: 'wickline-bot-review', version: 1, made: new Date().toISOString(), timezone: Intl.DateTimeFormat().resolvedOptions().timeZone, mode: this.mode.id, funding: s.funding ?? null, cost: COST, config: c, strategy: this.chosen()?.code ?? null,
+      events: (cleanLog(store.get('events', null))?.items || []).filter((e) => e.date >= dayOf(s.started / 1000 - 30 * 86400)), // the event log, only to compare at a review: the bot doesn't read it
       started: s.started, uptime: this.engine.uptime(), runs: s.runs, balance: s.balance, equity: eq, stats: statsOf(s, eq), positions: s.positions, trades: s.trades, points: s.points, journal: this.engine.journal, universe: s.universe ?? null, deposits: s.deposits ?? [], halted: s.halted ?? null, bitcoin: { start: s.btc0 ?? null, now: s.btcNow ?? null, held: this.held() }, candles, missing, leftOut: all.slice(REVIEW_COINS) };
   }
 

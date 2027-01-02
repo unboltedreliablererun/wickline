@@ -1,7 +1,7 @@
 // The sums and signs of an option plan (public/js/option-plan.js), against the server's own Black-Scholes (lib/options.mjs).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { alertOf, cleanPlan, cleanPlans, lowOf, outcomes, pastMoves, signs, sums, valueAt, versusFor, volatilityOf } from '../public/js/option-plan.js';
+import { alertOf, cleanPlan, cleanPlans, evenAt, lowOf, pastMoves, priceRange, resultAt, signs, sums, valueAt, versusFor, volatilityOf } from '../public/js/option-plan.js';
 import { blackScholes } from '../lib/options.mjs';
 import { dayOf, unixOf } from '../public/js/event-moves.js';
 
@@ -28,8 +28,15 @@ test('cost, break-even and what it needs', () => {
   assert.equal(sums(plan({ symbol: 'BTC', strike: 60000, premium: 5000, count: 0.1 }), 49000, now).cost, 500);
 });
 
-test('outcomes: nothing left under the strike, even at break-even', () => {
-  const o = outcomes(plan(), 135, now), at = (m) => o.find((x) => x.move === m); assert.equal(at(-20).end, -100); near(o.find((x) => x.even).end, 0, 1); assert.ok(at(40).end > 100); assert.ok(at(0).half < 0 && at(0).half > at(-20).half);
+test('what you would have on any day at any price', () => {
+  const p = plan({ count: 2 }), r = resultAt(p, 200, 0, 0.5); assert.deepEqual(r, { value: 60, total: 12000, gain: 8000, pct: 200 });
+  assert.equal(resultAt(p, 130, 0, 0.5).pct, -100); assert.ok(resultAt(p, 150, 300, 0.5).value > resultAt(p, 150, 100, 0.5).value);
+});
+
+test('break-even on a day: lower early on, strike plus premium at the end', () => {
+  const p = plan(); near(evenAt(p, 0, 0.5), 160); const early = evenAt(p, 300, 0.5); assert.ok(early < 140, `early ${early}`); near(resultAt(p, early, 300, 0.5).pct, 0, 0.001);
+  const put = plan({ type: 'P', strike: 120, premium: 10 }); near(evenAt(put, 0, 0.5), 110); near(resultAt(put, evenAt(put, 100, 0.5), 100, 0.5).pct, 0, 0.001); assert.equal(evenAt(plan({ type: 'P', strike: 10, premium: 50 }), 0, 0.5), null);
+  const [lo, hi] = priceRange(p, 135); assert.ok(lo < 90 && hi > 199);
 });
 
 test('how often it moved that much before', () => {
@@ -45,4 +52,12 @@ test('the signs, and one alert each time', () => {
   const p = { ...cheap, alert: true }; assert.equal(alertOf(p, signs(p, days(good), days(good))).key, 'signs'); assert.equal(alertOf(p, signs(p, days(fall), days(good))).key, ''); assert.equal(alertOf({ ...p, alert: false }, []), null);
   const b = { ...p, bought: true }; assert.equal(alertOf(b, [], 41).key, 'gain'); assert.equal(alertOf(b, [], 9).key, 'loss'); assert.equal(alertOf(b, [], 25).key, ''); assert.equal(alertOf(b, [], null), null);
   assert.equal(lowOf(days([50, ...Array(60).fill(90), 80])), 80);
+});
+
+test('the chart\'s axes: round prices, and months with the year where it changes', async () => {
+  globalThis.ResizeObserver ||= class { observe() {} };
+  const { roundSteps, monthMarks } = await import('../public/js/plan-chart.js');
+  assert.deepEqual(roundSteps(81, 217), [100, 125, 150, 175, 200]); assert.deepEqual(roundSteps(0.42, 1.1).slice(0, 2), [0.6, 0.8]);
+  const m = monthMarks(350, new Date(2027, 0, 2, 12).getTime()); assert.equal(m.length, 11); assert.ok(m[0].label.includes('2027') && !m[3].label.includes('20')); assert.ok(Math.abs(m[0].day - 29.5) < 0.1);
+  assert.ok(monthMarks(700, new Date(2027, 0, 2).getTime(), 8).length <= 8);
 });

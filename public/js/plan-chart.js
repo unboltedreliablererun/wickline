@@ -1,0 +1,130 @@
+// What an option plan would give (option-plans.js): dates along the bottom, the stock's price up the side, green where
+// closing there makes money and red where it loses. Pointing anywhere, or the arrow keys, reads out that day and price.
+
+import { esc, fixed } from './util.js';
+import { locale } from './i18n.js';
+import { labelOf } from './event-moves.js';
+import { evenAt, isCoin, priceRange, resultAt } from './option-plan.js';
+
+const DAY = 86400000, STEP = 4; // px of one painted block
+const cash = (v) => { const a = Math.abs(v), d = a >= 1000 ? 0 : 2; return `$${a.toLocaleString(locale, { minimumFractionDigits: d, maximumFractionDigits: d })}`; };
+const pct = (v) => { const n = Math.round(v); return `${n > 0 ? '+' : n < 0 ? '−' : ''}${fixed(Math.abs(n), 0)}%`; };
+/** A day of the chart: counted back from the expiry's own date, so that the last one is that date. */
+const dayOfPlan = (p, left) => new Date(Date.parse(`${p.expiry}T00:00:00Z`) - left * DAY).toLocaleDateString(locale, { timeZone: 'UTC', day: 'numeric', month: 'short', year: 'numeric' });
+
+/** A handful of round prices between two: 80, 100, 120… */
+export function roundSteps(lo, hi, about = 6) {
+  const raw = (hi - lo) / about, p = 10 ** Math.floor(Math.log10(raw)), step = [1, 2, 2.5, 5, 10].map((k) => k * p).find((s) => s >= raw), out = [];
+  for (let v = Math.ceil(lo / step) * step; v <= hi + 1e-9; v += step) out.push(Number(v.toPrecision(10)));
+  return out;
+}
+
+/** The first of each month within `days` from now: [{ day, label }], thinned to at most `max`; the years where they change. */
+export function monthMarks(days, now = Date.now(), max = 12) {
+  const out = [], d = new Date(now);
+  d.setHours(0, 0, 0, 0);
+  for (let m = new Date(d.getFullYear(), d.getMonth() + 1, 1); (m - now) / DAY <= days; m = new Date(m.getFullYear(), m.getMonth() + 1, 1)) out.push({ day: (m - now) / DAY, at: m });
+  const every = Math.ceil(out.length / max);
+  return out.filter((_, i) => i % every === 0).map((x, i) => ({ day: x.day, label: x.at.toLocaleDateString(locale, { month: 'short', ...((i === 0 || x.at.getMonth() < every) && { year: 'numeric' }) }) }));
+}
+
+export class PlanChart {
+  constructor() {
+    this.spot = null; // what is pointed at: { id, x, y }, each 0..1
+    new ResizeObserver(() => this.draw()).observe(document.documentElement);
+    new MutationObserver(() => this.draw()).observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme', 'style'] });
+  }
+
+  html(p, price, days, iv) {
+    this.now = { p, price, days, iv, range: priceRange(p, price) };
+    return `<div class="pl-chart"><h4>What you would have if you closed it</h4><div class="pl-read" aria-live="polite"></div>
+      <div class="pl-plot" tabindex="0" role="application" aria-label="Dates from today to expiry against the price of ${esc(labelOf(p.symbol))}. Use the arrow keys."><canvas></canvas></div>
+      <div class="pl-key"><span><i style="background:var(--up)"></i>Makes money</span><span><i style="background:var(--down)"></i>Loses money</span><span><i style="height:2px;vertical-align:3px;background:var(--text-strong)"></i>Break-even on each day</span><span>Stronger color: more</span></div></div>`;
+  }
+
+  mount(el) {
+    this.el = el;
+    if (!el || !this.now) return;
+    const plot = el.querySelector('.pl-plot'), at = (e) => { const r = plot.getBoundingClientRect(); this.point((e.clientX - r.left) / r.width, 1 - (e.clientY - r.top) / r.height); };
+    plot.addEventListener('pointermove', at);
+    plot.addEventListener('pointerdown', at);
+    plot.addEventListener('pointerleave', (e) => { if (e.pointerType === 'mouse' && document.activeElement !== plot) { this.spot = null; this.read(); } });
+    plot.addEventListener('blur', () => { this.spot = null; this.read(); });
+    plot.addEventListener('keydown', (e) => {
+      const m = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, 1], ArrowDown: [0, -1] }[e.key];
+      if (!m) return;
+      e.preventDefault();
+      e.stopPropagation(); // not the chart's own arrow keys
+      const s = this.spot || this.rest(), { days } = this.now;
+      this.point(s.x + (m[0] * (e.shiftKey ? 30 : 7)) / Math.max(1, days), s.y + m[1] * (e.shiftKey ? 0.1 : 0.02));
+    });
+    this.draw();
+  }
+
+  /** Where it stands while nothing is pointed at: today, at the price now. */
+  rest() { const { price, range: [lo, hi] } = this.now; return { x: 0, y: (price - lo) / (hi - lo) }; }
+
+  point(x, y) {
+    const clip = (v) => Math.min(1, Math.max(0, v));
+    this.spot = { id: this.now.p.id, x: clip(x), y: clip(y) };
+    this.read();
+  }
+
+  /** The line above the chart and the crosshair. */
+  read() {
+    const plot = this.el?.querySelector('.pl-plot');
+    if (!plot) return;
+    const { p, price, days, iv, range: [lo, hi] } = this.now;
+    if (this.spot && this.spot.id !== p.id) this.spot = null;
+    const s = this.spot || this.rest(), day = Math.round(s.x * days), at = lo + s.y * (hi - lo), r = resultAt(p, at, days - day, iv), k = r.gain > 0.005 ? 'up' : r.gain < -0.005 ? 'down' : '', move = (at / price - 1) * 100;
+    this.el.querySelector('.pl-read').innerHTML = `<span><b>${esc(day === 0 ? 'Today' : `${dayOfPlan(p, days - day)}${day === days ? ', expiry' : ''}`)}</b></span>
+      <span>${esc(labelOf(p.symbol))} at <b>${cash(at)}</b> (${pct(move)})</span><span class="big ${k}"><b class="${k}">${k === 'up' ? '+' : k ? '−' : ''}${cash(r.gain)}</b> (${pct(r.pct)})</span><span>You would get <b>${cash(r.total)}</b>, ${cash(r.value)} a ${isCoin(p.symbol) ? 'coin' : 'share'}</span>${this.spot ? '' : '<span class="muted">Point at the chart for any date and price</span>'}`;
+    for (const x of plot.querySelectorAll('.cx, .cy, .dot')) x.remove();
+    const put = (c, css) => { const i = document.createElement('i'); i.className = c; Object.assign(i.style, css); plot.append(i); };
+    if (this.spot) { put('cx', { left: `${s.x * 100}%` }); put('cy', { top: `${(1 - s.y) * 100}%` }); }
+    put('dot', { left: `${s.x * 100}%`, top: `${(1 - s.y) * 100}%` });
+  }
+
+  draw() {
+    const plot = this.el?.isConnected ? this.el.querySelector('.pl-plot') : null, cv = plot?.querySelector('canvas');
+    if (!cv) return;
+    const w = plot.clientWidth, h = plot.clientHeight;
+    if (w < 40 || h < 40) return;
+    const { p, price, days, iv, range: [lo, hi] } = this.now, dpr = window.devicePixelRatio || 1, css = getComputedStyle(document.documentElement), color = (n) => css.getPropertyValue(n).trim(), g = cv.getContext('2d');
+    cv.width = Math.round(w * dpr); cv.height = Math.round(h * dpr);
+    g.setTransform(dpr, 0, 0, dpr, 0, 0);
+    g.fillStyle = color('--panel-2');
+    g.fillRect(0, 0, w, h);
+    // Full red at a total loss, full green from three times the money.
+    for (const [sign, name] of [[1, '--up'], [-1, '--down']]) {
+      g.fillStyle = color(name);
+      for (let x = 0; x < w; x += STEP) {
+        const left = days * (1 - Math.min(1, (x + STEP / 2) / w));
+        for (let y = 0; y < h; y += STEP) {
+          const r = resultAt(p, hi - ((y + STEP / 2) / h) * (hi - lo), x + STEP >= w ? 0 : left, iv).pct;
+          if (Math.sign(r) !== sign) continue;
+          g.globalAlpha = 0.08 + 0.72 * Math.min(1, Math.abs(r) / (sign > 0 ? 200 : 100));
+          g.fillRect(x, y, STEP, STEP);
+        }
+      }
+    }
+    g.globalAlpha = 1;
+    const Y = (v) => h * (1 - (v - lo) / (hi - lo));
+    const line = (pts, style, width, dash = []) => { g.strokeStyle = style; g.lineWidth = width; g.setLineDash(dash); g.beginPath(); pts.forEach(([x, y], i) => (i ? g.lineTo(x, y) : g.moveTo(x, y))); g.stroke(); g.setLineDash([]); };
+    for (const m of monthMarks(days)) line([[(m.day / days) * w, 0], [(m.day / days) * w, h]], color('--border'), 1);
+    line([[0, Y(price)], [w, Y(price)]], color('--text'), 1, [4, 4]);
+    const even = [];
+    for (let x = 0; x <= w; x += 6) { const e = evenAt(p, days * (1 - x / w), iv); if (e != null) even.push([x, Y(e)]); }
+    const last = evenAt(p, 0, iv);
+    if (last != null) even.push([w, Y(last)]);
+    line(even, color('--bg'), 4);
+    line(even, color('--text-strong'), 2);
+    for (const x of plot.querySelectorAll('span')) x.remove();
+    const put = (c, text, style) => { const s = document.createElement('span'); s.className = c; s.textContent = text; Object.assign(s.style, style); plot.append(s); };
+    for (const v of roundSteps(lo, hi)) put('y', `$${v.toLocaleString(locale)}`, { top: `${Y(v)}px` });
+    for (const m of monthMarks(days, Date.now(), Math.max(3, Math.floor(w / 62)))) if (m.day / days < 0.97) put('x', m.label, { left: `${(m.day / days) * 100}%` });
+    put('tag', `Now ${cash(price)}`, { left: '6px', top: `${Y(price)}px` });
+    if (last != null) put('tag', `Break-even ${cash(last)}`, { right: '6px', top: `${Math.max(10, Y(last) - 12)}px` });
+    this.read();
+  }
+}

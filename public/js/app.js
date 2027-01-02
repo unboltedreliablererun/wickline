@@ -595,7 +595,7 @@ const HEADER_STEPS = ['hdr-1', 'hdr-2', 'hdr-3', 'hdr-4', 'hdr-5', 'hdr-6'];
 // timeframes and chart type always stay on the bar.
 const OVERFLOW = ['wl-btn', 'shot-btn', 'pop-btn', 'theme-btn', 'appearance-btn', 'settings-btn', 'ext-btn',
   'redo-btn', 'undo-btn',
-  'layout-btn', 'alert-btn', 'tr-btn', 'rp-btn', 'st-btn', 'op-btn', 'nw-btn', 'hm-btn', 'sc-btn', 'ed-btn', 'ind-btn', 'compare-btn'];
+  'layout-btn', 'charts-btn', 'alert-btn', 'tr-btn', 'rp-btn', 'st-btn', 'op-btn', 'nw-btn', 'hm-btn', 'sc-btn', 'ed-btn', 'ind-btn', 'compare-btn'];
 const moreBtn = $('#more-btn');
 const moreMenu = $('#more-menu');
 const overflows = () => topbar.scrollWidth > topbar.clientWidth;
@@ -613,7 +613,7 @@ function fitHeader() {
     for (const id of OVERFLOW) {
       if (!overflows()) break;
       const b = document.getElementById(id);
-      if (shown(b)) b.classList.add('ovf'); // ones already hidden (Ext off, pop-out window...) stay out of the menu
+      if (b && shown(b)) b.classList.add('ovf'); // ones already hidden (Ext off, pop-out window...) stay out of the menu
     }
     if (overflows()) topbar.classList.add('hdr-7'); // phones: only the active timeframe (the ▾ lists them all)
     // No divider left dangling before the spacer or another divider.
@@ -630,7 +630,7 @@ function fitHeader() {
 const moreLabel = (b) => b.querySelector('span')?.textContent.trim() || b.title.split(/[:(：（]/)[0].trim() || b.textContent.trim();
 function renderMoreMenu() {
   moreMenu.replaceChildren(...OVERFLOW.toReversed().map((id) => document.getElementById(id))
-    .filter((b) => b.classList.contains('ovf'))
+    .filter((b) => b?.classList.contains('ovf'))
     .map((b) => {
       const item = document.createElement('button');
       item.className = `more-item${b.classList.contains('on') ? ' on' : ''}`;
@@ -1586,7 +1586,8 @@ const newsPanel = new NewsPanel({
 });
 $('#nw-btn').addEventListener('click', () => newsPanel.toggle());
 
-if (!POPOUT) full = new FullScreen({ charts: chartsEl, side: $('#watchlist'), closeSide: () => { document.body.classList.add('wl-closed'); document.body.classList.remove('wl-open'); } });
+if (!POPOUT) full = new FullScreen({ charts: chartsEl, side: $('#watchlist'), closeSide: () => { document.body.classList.add('wl-closed'); document.body.classList.remove('wl-open'); }, before: $('#layout-btn'), changed: fitHeader });
+fitHeader();
 
 // Options: the option chain of the active chart's symbol; a contract opens its own chart there.
 const optionsPanel = new OptionsPanel({
@@ -1664,7 +1665,8 @@ document.addEventListener('click', (e) => {
   if (el instanceof HTMLInputElement && ['date', 'month', 'datetime-local'].includes(el.type) && !el.disabled && !el.readOnly) { try { el.showPicker(); } catch { /* the field can still be typed in */ } }
 });
 // The user's own Binance trades and positions, once a key is connected (the desktop app's settings).
-const binanceAccount = new BinanceAccountView({ getViews: () => views, getView: () => activeView, onUpdate: () => details.paint() });
+const binanceAccount = new BinanceAccountView({ getViews: () => views, getView: () => activeView, onUpdate: () => details.paint(),
+  tell: POPOUT ? null : (title, text, onClick) => { toast(text, 15000); chime(); popUp(title, text, onClick, 'wallet'); } });
 
 function setWatchlist(list) {
   watchSymbols = cleanList(list) || [];

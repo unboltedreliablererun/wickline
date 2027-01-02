@@ -13,6 +13,7 @@ import { cleanLists, cleanList } from './watchlist.js';
 import { alertLineStyle } from './alert-line-style.js';
 import { cleanLog } from './event-moves.js';
 import { cleanPlans } from './option-plan.js';
+import { cleanAccount } from './option-practice.js';
 
 export const SETUPS_VERSION = 1;
 export const SETUPS_MAX_BYTES = 20 * 1024 * 1024;
@@ -131,6 +132,7 @@ export const EXPORTED = Object.freeze({
   'wickline.watchlistCollapsed': listOf(text(200)),
   'wickline.alerts': listOf(priceAlert),
   'wickline.optionPlans': (v) => cleanPlans(v) ?? BAD, // Options, My plans (option-plans.js)
+  'wickline.optionPractice': (v) => (v === null ? null : cleanAccount(v) ?? BAD), // its practice account (option-practice-panel.js)
   'wickline.events': (v) => cleanLog(v) ?? BAD, // the event log (event-log.js)
   'wickline.theme': oneOf('dark', 'light'),
   'wickline.appearance': appearance,

@@ -1,0 +1,211 @@
+// The practice account on top of "My plans" (option-plans.js): buys and sells the planned stock options with pretend
+// money at the option chain's real bid and ask. Nothing is sent to an exchange. The sums are in option-practice.js.
+// Kept in wickline.optionPractice; setups files and the sync carry it.
+
+import { esc, fixed, store, uid } from './util.js';
+import { locale } from './i18n.js';
+import { askConfirm } from './confirm-dialog.js';
+import { downloadFile } from './csv.js';
+import { labelOf, unixOf } from './event-moves.js';
+import { alertOf, daysTo, isCoin } from './option-plan.js';
+import { FEE, SHARES, cancel, cleanAccount, fill, inHours, mark, newAccount, pctOf, place, profitOf, record, refusal, settle, totals, trades } from './option-practice.js';
+
+const usd = (v, d = 2) => `${v < 0 ? '−' : ''}$${Math.abs(v).toLocaleString(locale, { minimumFractionDigits: d, maximumFractionDigits: d })}`;
+const gainOf = (v) => `${v > 0 ? '+' : ''}${usd(v)}`;
+const pct = (v, d = 0) => (v == null ? '—' : `${v > 0 ? '+' : v < 0 ? '−' : ''}${fixed(Math.abs(v), d)}%`);
+const cls = (v) => (v > 0 ? 'up' : v < 0 ? 'down' : '');
+const when = (ms) => new Date(ms).toLocaleDateString(locale, { day: 'numeric', month: 'short' });
+const day = (d) => new Date(`${d}T00:00:00Z`).toLocaleDateString(locale, { timeZone: 'UTC', day: 'numeric', month: 'short', year: '2-digit' });
+const nameOf = (x) => `${labelOf(x.symbol)} ${x.strike} ${x.type === 'C' ? 'call' : 'put'}, ${day(x.expiry)}`;
+const many = (n) => `${n} contract${n === 1 ? '' : 's'}`;
+
+export class OptionPractice {
+  /** quote(contract), price(symbol), closes(symbol), draw(): the plans' own. tell: shows an alert, or null. */
+  constructor({ body, quote, price, closes, draw, tell }) {
+    Object.assign(this, { body, quote, price, closes, draw, tell });
+    this.ticket = null; // the order being written: { side, of, contract…, q, error }
+    this.errors = new Map(); // position or order id → why there is no quote
+    this.seen = new Map(); // position id → when it was last quoted
+    body.addEventListener('click', (e) => this.onClick(e));
+    body.addEventListener('input', (e) => { if (e.target.closest('.pr-ticket')) this.sumUp(); });
+    body.addEventListener('submit', (e) => { if (e.target.matches('.pr-ticket')) this.submit(e.target); if (e.target.matches('.pr-start')) this.begin(e.target); });
+    body.addEventListener('keydown', (e) => { if (e.key === 'Escape' && this.ticket) { e.stopPropagation(); this.close(); } });
+  }
+
+  get account() { return cleanAccount(store.get('optionPractice', null)); }
+  /** Changes the account as it is stored now; f gives the new one, or null for no change. */
+  edit(f) {
+    const a = this.account, next = a && f(a);
+    if (!next || next === a) return false;
+    store.set('optionPractice', next);
+    return true;
+  }
+  get busy() { const a = this.account; return !!a && a.orders.length + a.open.length > 0; }
+  get waiting() { return !!this.account?.orders.length; }
+  /** True while something is typed: then the page isn't drawn again. */
+  get typing() { return !!this.ticket && this.ticket === this.drawn && !!this.body.querySelector('.pr-ticket'); }
+
+  /** The chain's quote for exactly this contract. */
+  async exact(c) {
+    const q = await this.quote(c);
+    if (q.strike !== c.strike || Math.abs(unixOf(q.expiry) - unixOf(c.expiry)) > 2 * 86400) throw new Error(`There is no ${labelOf(c.symbol)} option with exactly this strike and expiry. Edit the plan and press "Fill in from the market".`);
+    return q;
+  }
+
+  /** Settles what expired, fills waiting orders and prices the open options. Called when the tab opens and in the background. */
+  async update() {
+    const a = this.account;
+    if (this.updating || !a) return;
+    this.updating = true;
+    try {
+      const now = Date.now() / 1000, over = a.open.filter((p) => now > unixOf(p.expiry) + 21 * 3600);
+      for (const s of new Set(over.map((p) => p.symbol))) await this.price(s);
+      this.edit((x) => settle(x, this.closes));
+      for (const p of over) {
+        const t = this.account.closed.find((x) => x.id === p.id);
+        if (t) this.tell?.('Practice option expired', `${nameOf(t)}: ${gainOf(profitOf(t))} (${pct(pctOf(t))}).`, t.symbol);
+      }
+      if (inHours()) for (const o of this.account.orders) await this.attempt(o);
+      for (const p of this.account.open) {
+        if (this.seen.get(p.id) > Date.now() - 15 * 60000) continue;
+        try {
+          const q = await this.exact(p);
+          this.errors.delete(p.id);
+          this.seen.set(p.id, Date.now());
+          this.edit((x) => mark(x, p.id, q));
+        } catch (e) { this.errors.set(p.id, e.message); this.seen.set(p.id, Date.now()); }
+        this.draw();
+      }
+      if (this.tell) for (const p of this.account.open) {
+        const say = this.errors.has(p.id) ? null : alertOf({ ...p, premium: p.paid, bought: true }, [], p.mark);
+        if (!say || say.key === p.told) continue;
+        if (say.key) this.tell('Practice option', say.text, p.symbol);
+        this.edit((x) => ({ ...x, open: x.open.map((y) => (y.id === p.id ? { ...y, told: say.key } : y)) }));
+      }
+    } finally { this.updating = false; this.draw(); }
+  }
+
+  /** Tries to fill one waiting order now. */
+  async attempt(o) {
+    try {
+      const q = await this.exact(o);
+      this.errors.delete(o.id);
+      if (!this.edit((a) => fill(a, o.id, q))) return false;
+      const a = this.account, t = o.side === 'sell' ? a.closed.find((x) => x.id === o.id) : null;
+      if (o.side === 'buy') this.seen.set(o.id, Date.now());
+      this.tell?.('Practice order', t ? `Sold ${many(t.count)} of ${nameOf(o)} at ${usd(t.got)}: ${gainOf(profitOf(t))} (${pct(pctOf(t))}).` : `Bought ${many(o.count)} of ${nameOf(o)} at ${usd(q.ask)}.`, o.symbol);
+      return true;
+    } catch (e) { this.errors.set(o.id, e.message); return false; }
+  }
+
+  begin(f) {
+    const a = newAccount(Number(new FormData(f).get('start')));
+    if (!a) return;
+    store.set('optionPractice', a);
+    this.draw();
+  }
+
+  /** Opens an order for a plan (buy) or an open position (sell), with the prices of this moment. */
+  async write(t) {
+    this.close(false);
+    this.ticket = { ...t, loading: true };
+    const mine = this.ticket;
+    this.draw();
+    this.body.querySelector('.pr-ticket')?.scrollIntoView({ block: 'nearest' });
+    let next;
+    try { next = { ...t, q: await this.exact(t) }; } catch (e) { next = { ...t, error: e.message }; }
+    if (this.ticket !== mine) return;
+    this.ticket = next;
+    this.draw();
+    this.sumUp();
+    this.body.querySelector('.pr-ticket [name=count]')?.focus();
+  }
+  close(draw = true) { this.ticket = null; this.drawn = null; if (draw) this.draw(); }
+
+  readTicket() {
+    const f = this.body.querySelector('.pr-ticket'), v = new FormData(f);
+    return { count: Number(v.get('count')), limit: Number(v.get('limit')) };
+  }
+  sumUp() {
+    const el = this.body.querySelector('.pr-sum'), a = this.account;
+    if (!el || !a || !this.ticket?.q) return;
+    const { count, limit } = this.readTicket(), t = this.ticket, fee = FEE * count;
+    if (!(count > 0) || !(limit > 0)) { el.textContent = ''; return; }
+    const sum = limit * SHARES * count;
+    if (t.side === 'buy') {
+      const share = ((sum + fee) / totals(a).total) * 100;
+      el.innerHTML = `${usd(sum + fee)} at most, with a ${usd(fee)} fee: <b class="${share > 10 ? 'down' : ''}">${fixed(share, 0)}% of the account</b>${share > 10 ? ', more than the 10% your plans aim for' : ''}`;
+    } else el.textContent = `${usd(sum - fee)} at least, after a ${usd(fee)} fee`;
+  }
+
+  async submit() {
+    const t = this.ticket, { count, limit } = this.readTicket(), a = this.account, err = this.body.querySelector('.pr-ticket .ev-err');
+    if (!t?.q || !a) return;
+    const o = { id: uid(), side: t.side, of: t.of || '', symbol: t.symbol, type: t.type, strike: t.strike, expiry: t.q.expiry, count, limit, at: Date.now(), gain: t.gain, loss: t.loss, alert: t.alert, note: t.note };
+    const no = refusal(a, o);
+    if (no) { err.textContent = no; return; }
+    this.edit((x) => place(x, o));
+    this.close();
+    await this.attempt(o);
+    this.draw();
+  }
+
+  async onClick(e) {
+    const b = e.target.closest('[data-pr]');
+    if (!b) return;
+    const { pr, id } = b.dataset, a = this.account;
+    if (pr === 'close') this.close();
+    if (!a) return;
+    if (pr === 'sell') { const p = a.open.find((x) => x.id === id); if (p) this.write({ ...p, side: 'sell', of: p.id }); }
+    if (pr === 'cancel') { this.edit((x) => cancel(x, id)); this.draw(); }
+    if (pr === 'save') downloadFile(`wickline-option-practice-${new Date().toLocaleDateString('sv')}.json`, JSON.stringify({ app: 'wickline-option-practice', version: 1, made: new Date().toISOString(), fee: FEE, totals: totals(a), record: record(a), account: a, plans: store.get('optionPlans', []) }, null, 1), 'application/json');
+    if (pr === 'reset' && await askConfirm('Start the practice account over? Its options and trades are deleted: download the review file first if you want to keep them.', { ok: 'Start over' })) { store.set('optionPractice', null); this.close(); }
+  }
+
+  /** "Practice buy" on a plan's card. */
+  buttonFor(p) {
+    return isCoin(p.symbol) || !daysTo(p.expiry) || !this.account ? '' : `<button class="sc-stat link" data-pl="practice" data-id="${esc(p.id)}" title="Buy it with pretend money">Practice buy</button>`;
+  }
+
+  ticketHtml() {
+    const t = this.ticket, buy = t.side === 'buy', q = t.q, x = (v) => (v == null ? '—' : usd(v)), now = buy ? q?.ask : q?.bid, open = q && trades(q);
+    const head = `<b class="wide">${buy ? 'Practice buy' : 'Practice sell'}: ${esc(nameOf(t))}</b>`;
+    if (!q) return `<form class="ev-form pr-ticket">${head}<div class="ev-acts"><span class="${t.error ? 'down' : 'muted'}">${esc(t.error || 'Asking for the prices…')}</span><button class="btn-ghost" type="button" data-pr="close">Close</button></div></form>`;
+    const first = now > 0 ? now : q.last;
+    return `<form class="ev-form pr-ticket" autocomplete="off">${head}
+      <p class="pr-line">Bid <b>${x(q.bid)}</b> · Ask <b>${x(q.ask)}</b>${q.bid > 0 && q.ask > 0 ? ` · Selling right after buying would cost <b>${fixed((1 - q.bid / q.ask) * 100, 0)}%</b>` : ''}${q.last ? ` · Last trade ${x(q.last)}` : ''}</p>
+      <label>Contracts<input name="count" type="number" min="1" step="1" value="${buy ? Math.max(1, Math.floor(t.count || 1)) : t.count}"></label>
+      <label title="${buy ? 'The most you pay' : 'The least you take'}, per share">Limit<input name="limit" type="number" min="0.01" step="0.01" value="${first > 0 ? first.toFixed(2) : ''}"></label>
+      <p class="pr-line pr-sum" aria-live="polite"></p>
+      <p class="pr-line muted">${open ? `${buy ? 'Bought at the ask if that is at or under your limit' : 'Sold at the bid if that is at or over your limit'}, otherwise it waits.` : 'US options aren\'t trading now. The order waits and is tried every 5 minutes in market hours, while Wickline is open. The price can be quite different by then.'}</p>
+      <div class="ev-acts"><button class="btn-primary" type="submit">${buy ? 'Buy' : 'Sell'} with practice money</button><button class="btn-ghost" type="button" data-pr="close">Cancel</button><span class="ev-err down" role="alert"></span></div></form>`;
+  }
+
+  html() {
+    const a = this.account;
+    this.drawn = this.ticket;
+    if (!a) {
+      const plans = store.get('optionPlans', []), start = (Array.isArray(plans) && plans.findLast?.((p) => p?.money > 0)?.money) || 4000;
+      return `<section class="pl-card pr"><form class="pr-start"><div><b>Practice account</b><span class="muted">Buy and sell your planned stock options with pretend money, at real prices.</span></div><label>Start with $ <input name="start" type="number" min="100" step="any" value="${esc(start)}"></label><button class="btn-primary" type="submit">Start practising</button></form></section>`;
+    }
+    const s = totals(a), r = record(a), stat = (label, v, small = '', k = '', tip = '') => `<div class="st-kpi"${tip ? ` title="${esc(tip)}"` : ''}><span>${label}</span><b class="${k}">${v}</b><small>${small}</small></div>`;
+    const table = (title, heads, rows) => (rows.length ? `<h4>${title}</h4><div class="pr-scroll"><table class="ev-table"><thead><tr>${heads.map((h) => `<th>${h}</th>`).join('')}</tr></thead><tbody>${rows.map((c) => `<tr>${c.map((x) => (Array.isArray(x) ? `<td class="${x[1]}">${x[0]}</td>` : `<td>${x}</td>`)).join('')}</tr>`).join('')}</tbody></table></div>` : '');
+    const waits = (o) => this.errors.get(o.id) || (!inHours() ? 'The US market is closed' : `The price has to come to ${usd(o.limit)}`);
+    return `<section class="pl-card pr"><div class="pl-head"><b>Practice account</b><span class="sc-tag info">Pretend money</span><span class="spacer"></span><button class="sc-stat link" data-pr="save">Download for review</button><button class="sc-stat link" data-pr="reset">Start over</button></div>
+      <div class="st-kpis">${[
+        stat('Account', usd(s.total, 0), `${pct(s.pct, 1)} from ${usd(a.start, 0)}`, cls(s.result), 'The cash plus what the open options could be sold for'),
+        stat('Free cash', usd(s.free, 0), s.held ? `${usd(s.held, 0)} held for orders` : ''),
+        stat('In options', usd(s.worth, 0), `${fixed(s.total > 0 ? (s.worth / s.total) * 100 : 0, 0)}% of the account`),
+        stat('Closed trades', r.n, r.n ? `${fixed(r.won, 0)}% made money` : 'none yet'),
+        ...(r.n ? [stat('Average trade', pct(r.pct), r.stock == null ? '' : `the stocks: ${pct(r.stock, 1)}`, cls(r.pct), 'After fees. Under it: how much the stocks themselves moved over the same time')] : []),
+      ].join('')}</div>
+      ${this.ticket ? this.ticketHtml() : ''}
+      <div class="pr-lists">${table('Waiting orders', ['Order', 'Contracts', 'Limit', 'Waiting because', ''], a.orders.map((o) => [`${o.side === 'buy' ? 'Buy' : 'Sell'} ${esc(nameOf(o))}`, o.count, usd(o.limit), esc(waits(o)), `<button class="sc-stat link" data-pr="cancel" data-id="${esc(o.id)}">Cancel</button>`]))}
+      ${table('Open options', ['Option', 'Contracts', 'Paid', 'Bid now', 'Result', 'Left', ''], a.open.map((p) => {
+        const sold = p.mark == null ? null : { ...p, got: p.mark, how: 'sold' }, v = sold && profitOf(sold), err = this.errors.get(p.id);
+        return [esc(nameOf(p)), p.count, usd(p.paid), `<span title="${esc(err || 'What it could be sold for, from the last prices seen')}">${p.mark == null ? '—' : usd(p.mark)}${err ? ' (old)' : ''}</span>`, sold ? [`${gainOf(v)} (${pct(pctOf(sold))})`, cls(v)] : '—', daysTo(p.expiry) ? `${daysTo(p.expiry)} days` : 'Settling', daysTo(p.expiry) ? `<button class="sc-stat link" data-pr="sell" data-id="${esc(p.id)}">Sell</button>` : ''];
+      }))}
+      ${table('Closed trades', ['Option', 'Contracts', 'Held', 'Paid', 'Got', 'Result', 'Stock'], [...a.closed].reverse().slice(0, 50).map((t) => [esc(nameOf(t)), t.count, `${when(t.at)} – ${when(t.end)}`, usd(t.paid), t.how === 'expired' ? `${usd(t.got)} at expiry` : usd(t.got), [`${gainOf(profitOf(t))} (${pct(pctOf(t))})`, cls(profitOf(t))], t.spot && t.endSpot ? pct((t.endSpot / t.spot - 1) * 100, 1) : '—']))}</div>
+      <p class="muted ev-foot">${a.orders.length + a.open.length + a.closed.length ? '' : 'Press "Practice buy" on a plan below to start. '}Prices are about 15 minutes late. Results include a fee of ${usd(FEE)} a contract each way, as on Binance. Real orders can still fill worse.</p></section>`;
+  }
+}

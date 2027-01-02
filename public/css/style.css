@@ -440,6 +440,13 @@ body.popout .hide-popout { display: none; }
 .charts-back[hidden] { display: none; }
 .charts-back button { height: 26px; padding: 0 10px; }
 body.charts-off .charts { display: none; }
+/* Closed charts take along what only works on them. The strip that brings them back is for when no panel is open: else the top bar's button does. */
+body.charts-off :is(.toolbar, #compare-btn, #tf-group, #chart-type, #ind-btn, #rp-btn, #layout-btn, #undo-btn, #redo-btn, #ext-btn, #night-btn, #pop-btn, #shot-btn, #range-row, #scale-seg, #scale-opts), body.charts-off .topbar > .divider { display: none; }
+body.charts-off:not([data-full]) { grid-template-columns: 0 minmax(0, 1fr) 310px; }
+body.charts-off.wl-closed:not([data-full]) { grid-template-columns: 0 minmax(0, 1fr) 0; }
+@media (max-width: 900px) { body.charts-off:not([data-full]) { grid-template-columns: 0 minmax(0, 1fr); } }
+body.charts-off .statusbar > .spacer { flex: 1; }
+body.charts-off .workspace:has(> .editor:not([hidden])) > .charts-back { display: none; }
 body.charts-off .workspace > .editor:not([hidden]), .workspace > .editor.is-full { flex: 1; height: auto !important; max-height: none; }
 body.charts-off .ed-resize, .is-full > .ed-resize { display: none; }
 body[data-full] { grid-template: 48px minmax(0, 1fr) / minmax(0, 1fr); grid-template-areas: "top" "chart"; }
@@ -459,12 +466,38 @@ body[data-full=charts] .cell-tools [data-cell=full] { color: var(--accent-text);
 .pl-signs { margin: 0; padding: 0; list-style: none; }
 .pl-signs li { padding: 3px 0; }
 .pl-signs span { color: var(--text); }
-.pl-signs small, .pl-table small { color: var(--muted); }
-.pl-table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
-.pl-table :is(th, td) { padding: 3px 6px; text-align: right; }
-.pl-table :is(th, td):first-child { padding-left: 0; text-align: left; }
-.pl-table th { color: var(--muted); font-weight: 500; }
-.pl-table .even td { background: var(--panel-2); }
+.pl-signs small { color: var(--muted); }
+.pl-chart { order: -1; grid-column: 1 / -1; min-width: 0; }
+.pl-read { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 18px; min-height: 24px; margin-bottom: 6px; font-variant-numeric: tabular-nums; }
+.pl-read b { color: var(--text-strong); }
+.pl-read .big { font-size: 16px; }
+.pl-read .up { color: var(--up); }
+.pl-read .down { color: var(--down); }
+.pl-plot { position: relative; height: 250px; margin: 0 8px 22px 58px; outline: none; cursor: crosshair; touch-action: none; }
+.pl-plot:focus-visible { box-shadow: 0 0 0 2px var(--accent); }
+.pl-plot canvas { display: block; width: 100%; height: 100%; border-radius: 4px; }
+.pl-plot span { position: absolute; color: var(--muted); font-size: 11px; white-space: nowrap; pointer-events: none; }
+.pl-plot .y { right: calc(100% + 6px); transform: translateY(-50%); }
+.pl-plot .x { top: calc(100% + 4px); transform: translateX(-50%); }
+.pl-plot .tag { padding: 0 4px; border-radius: 3px; color: var(--text-strong); background: color-mix(in srgb, var(--bg) 75%, transparent); transform: translateY(-50%); }
+.pl-plot i { position: absolute; pointer-events: none; background: var(--text-strong); }
+.pl-plot .cx { top: 0; bottom: 0; width: 1px; }
+.pl-plot .cy { left: 0; right: 0; height: 1px; }
+.pl-plot .dot { width: 10px; height: 10px; margin: -5px 0 0 -5px; border: 2px solid var(--bg); border-radius: 50%; }
+.pl-key { display: flex; flex-wrap: wrap; gap: 4px 16px; color: var(--muted); font-size: 11.5px; }
+.pl-key i { display: inline-block; width: 14px; height: 10px; margin-right: 5px; border-radius: 2px; vertical-align: -1px; }
+.pr { flex: none; }
+.pr h4 { margin: 10px 12px 2px; color: var(--text-strong); font-size: 12px; }
+.pr-scroll { overflow-x: auto; }
+.pr .ev-table :is(th, td):first-child { padding-left: 12px; text-align: left; }
+.pr-start { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; padding: 10px 12px; }
+.pr-start div { display: flex; flex-direction: column; flex: 1 1 260px; }
+.pr-start b, .pr-ticket b { color: var(--text-strong); }
+.pr-start input { width: 90px; height: 30px; }
+.pr-ticket.ev-form { max-height: none; }
+.pr-ticket > b, .pr-line { grid-column: 1 / -1; margin: 0; }
+.pr-sum:empty { display: none; }
+.pr-sum .down { color: var(--down); }
 .ev-form .pl-check { display: flex; align-items: center; gap: 5px; }
 .ev-form .pl-check input { width: auto; height: auto; }
 .ev-form .pl-check label { display: inline; color: var(--text); }
@@ -1157,7 +1190,7 @@ select.ts-open { border-color: var(--accent); }
 /* ---------------- Header: icon-only buttons when space runs out ----------------
    app.js (fitHeader) adds these a step at a time until every button fits, whatever the
    window width, fonts or language. */
-.topbar.hdr-1 #ed-btn span, .topbar.hdr-1 #st-btn span, .topbar.hdr-1 #alert-btn span, .topbar.hdr-1 #layout-btn span { display: none; }
+.topbar.hdr-1 #ed-btn span, .topbar.hdr-1 #st-btn span, .topbar.hdr-1 #alert-btn span, .topbar.hdr-1 #layout-btn span, .topbar.hdr-1 #charts-btn span { display: none; }
 .topbar.hdr-1 #ed-btn, .topbar.hdr-1 #st-btn, .topbar.hdr-1 #alert-btn { width: 34px; padding: 0; justify-content: center; }
 .topbar.hdr-2 #sc-btn span, .topbar.hdr-2 #nw-btn span, .topbar.hdr-2 #rp-btn span, .topbar.hdr-2 #tr-btn span, .topbar.hdr-2 #hm-btn span { display: none; }
 .topbar.hdr-2 #sc-btn, .topbar.hdr-2 #nw-btn, .topbar.hdr-2 #rp-btn, .topbar.hdr-2 #tr-btn, .topbar.hdr-2 #hm-btn { width: 34px; padding: 0; justify-content: center; }

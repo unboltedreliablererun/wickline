@@ -146,9 +146,9 @@ const ICON = '<svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"
 const EYE = '<svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="1.7" d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12z"/><circle cx="12" cy="12" r="2.8" fill="none" stroke="currentColor" stroke-width="1.7"/></svg>';
 
 export class WalletPage {
-  /** api: the account's calls; ask: unwraps their answers; connected(): whether there is a key; onPick(symbol): opens a chart. */
-  constructor({ api, ask, connected, onPick }) {
-    Object.assign(this, { api, ask, connected, onPick });
+  /** api: the account's calls; ask: unwraps their answers; connected(): whether there is a key; onPick(symbol): opens a chart; tell(title, text, onClick): shows a reminder, or null. */
+  constructor({ api, ask, connected, onPick, tell = null }) {
+    Object.assign(this, { api, ask, connected, onPick, tell });
     this.tab = 'profit';
     const now = new Date();
     this.y = now.getFullYear();
@@ -214,6 +214,8 @@ export class WalletPage {
     this.paint();
     this.load();
   }
+
+  openAt(account) { this.account = account; this.pick = this.day = null; if (this.el.hidden) this.open(); else { this.paint(); this.load(); } }
 
   close() { this.el.hidden = true; this.before?.focus?.({ preventScroll: true }); }
 

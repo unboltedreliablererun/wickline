@@ -4,6 +4,7 @@
 
 import { esc, fixed, formatNumber, smartDecimals } from './util.js';
 import { locale } from './i18n.js';
+import { apiUrl, dataMode } from './env.js';
 import { askConfirm } from './confirm-dialog.js';
 import { dateOf, keyOf } from './wallet.js';
 
@@ -44,6 +45,32 @@ export function returnOf(gains, keep) {
   return n ? (r - 1) * 100 : null;
 }
 
+/** Yahoo's ticker for a US stock or fund ("BRK B" → BRK-B). Others have exchange suffixes this can't tell for sure. */
+export const chartOf = (p) => (p && p.kind === 'STK' && p.currency === 'USD' && /^[A-Z][A-Z0-9]*( [A-Z])?$/.test(p.symbol) ? p.symbol.replace(' ', '-') : null);
+
+/**
+ * The report's holdings at prices of this moment: { positions (each with live: true when it has one), change, n }.
+ * quotes: Map of Yahoo's tickers → price. What has no live price, or one so far off that the shares must have been split, stays as it was.
+ */
+export function atPrices(report, quotes) {
+  let change = 0, n = 0;
+  const positions = report.positions.map((p) => {
+    const now = quotes.get(chartOf(p)), by = p.price > 0 && now > 0 ? now / p.price : 0;
+    if (!(by > 0.4 && by < 2.5)) return p;
+    const more = p.value * (by - 1);
+    change += more; n++;
+    return { ...p, price: now, value: p.value + more, gain: p.gain + more, live: true };
+  });
+  return { positions, change, n };
+}
+
+/** Whole weekdays after a day and before today: how many trading days a report could be behind (holidays not known). */
+export function weekdaysSince(day, now = new Date()) {
+  let n = 0;
+  for (let t = Date.parse(`${day}T00:00:00Z`) + 86400000, end = Date.UTC(now.getFullYear(), now.getMonth(), now.getDate()); t < end; t += 86400000) if (![0, 6].includes(new Date(t).getUTCDay())) n++;
+  return n;
+}
+
 export class IbkrView {
   constructor(page) {
     this.page = page;
@@ -53,6 +80,9 @@ export class IbkrView {
     this.edit = false;
     this.say = null;       // { text, tone } under the form
     this.busy = false;
+    this.quotes = new Map(); // live prices, by Yahoo's ticker
+    this.quotedAt = 0;
+    this.told = '';        // what the last Refresh found
   }
 
   get unit() { const c = this.data?.report.currency; return !c || c === 'USD' ? '$' : `${c} `; }
@@ -68,8 +98,10 @@ export class IbkrView {
   typing() { return [...this.page.body.querySelectorAll('.wa-form input')].some((x) => x.value || x === document.activeElement); }
 
   async load(again = false) {
-    if (this.loading || !this.on) return;
+    if (!this.on) return;
+    if (this.loading) { this.wanted ||= again; return; } // a Refresh pressed meanwhile comes next
     this.loading = true;
+    const before = this.data;
     try {
       if (this.connected === null) {
         const s = await ask(api.status());
@@ -82,9 +114,33 @@ export class IbkrView {
       if (again) { this.busy = true; this.paintPage(); }
       this.data = await ask(api.report(again));
       this.error = null;
+      if (again) this.told = this.found(before);
       if (this.data.busy) { clearTimeout(this.timer); this.timer = setTimeout(() => { if (this.shown()) this.load(); }, 5000); }
     } catch (e) { this.error = e.message; } finally { this.loading = false; this.busy = false; }
     this.paintPage();
+    if (this.wanted) { this.wanted = false; this.load(true); return; }
+    if (await this.readPrices(again)) this.paintPage();
+  }
+
+  /** Live prices of the US stocks held, at most once a minute: the report itself only has closing ones. */
+  async readPrices(again) {
+    const want = [...new Set((this.data?.report.positions || []).map(chartOf).filter(Boolean))];
+    if (!want.length || Date.now() - this.quotedAt < (again ? 5000 : 55000)) return false;
+    try {
+      if ((await dataMode()) !== 'server') return false;
+      this.quotedAt = Date.now();
+      const r = await fetch(apiUrl(`api/yahoo/quotes?symbols=${encodeURIComponent(want.join(','))}`), { signal: AbortSignal.timeout(20000) });
+      for (const q of r.ok ? await r.json() : []) if (q.price > 0) this.quotes.set(q.symbol, q.price);
+      return r.ok;
+    } catch { return false; } // the closing prices stay
+  }
+
+  /** What a Refresh brought, in words. */
+  found(before) {
+    const d = this.data, until = d?.report.until;
+    if (!until || d.problem) return '';
+    const at = new Date().toLocaleTimeString(locale, { hour: '2-digit', minute: '2-digit' });
+    return before?.report.until && until > before.report.until ? `Checked at ${at}: new, now up to ${this.page.dm(until)}.` : `Checked at ${at}: IBKR has no newer day than ${this.page.dm(until)}.`;
   }
 
   async act(what) {
@@ -146,18 +202,16 @@ export class IbkrView {
 
   footHtml() {
     const d = this.data, at = d && new Date(d.t).toLocaleString(locale, { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
-    const note = this.busy || d?.busy ? 'Getting a new report from IBKR…' : d ? `Up to ${this.page.dm(d.report.until || keyOf(new Date(d.t).getFullYear(), new Date(d.t).getMonth(), new Date(d.t).getDate()))}, read ${at}. IBKR updates these reports once a day.` : '';
-    const warn = [this.data && (this.error || d.problem) ? `Can't refresh: ${this.error || d.problem}` : '', d?.report.missing.length ? `Missing from your Flex query: ${d.report.missing.join(', ')}` : '', this.kept === false ? 'Kept until the app closes: this computer has no safe place for the token' : ''].filter(Boolean);
-    return `${warn.map((w) => `<p class="wa-note down">${esc(w)}</p>`).join('')}<div class="wa-foot"><p class="wa-note">${esc(note)}</p>
+    const note = this.busy || d?.busy ? 'Getting a new report from IBKR…' : d ? `Up to ${this.page.dm(d.report.until || keyOf(new Date(d.t).getFullYear(), new Date(d.t).getMonth(), new Date(d.t).getDate()))}, read ${at}. ${this.told || 'IBKR makes these reports once a day, for finished trading days only: none for weekends and holidays.'}` : '';
+    const late = d?.report.until && !d.busy && !this.busy ? weekdaysSince(d.report.until) : 0;
+    const warn = [late > 3 ? `This report is ${late} weekdays behind, more than usual. In IBKR, check that your Flex query's Period is "Last 365 Calendar Days", or replace the token` : '', this.data && (this.error || d.problem) ? `Can't refresh: ${this.error || d.problem}` : '', d?.report.missing.length ? `Missing from your Flex query: ${d.report.missing.join(', ')}` : '', this.kept === false ? 'Kept until the app closes: this computer has no safe place for the token' : ''].filter(Boolean);
+    return `${warn.map((w) => `<p class="wa-note" style="color: var(--down)" role="alert">${esc(w)}</p>`).join('')}<div class="wa-foot"><p class="wa-note">${esc(note)}</p>
       <button type="button" class="btn-ghost" data-do="ib-again"${this.busy || d?.busy ? ' disabled' : ''}>Refresh</button><button type="button" class="btn-ghost" data-do="ib-edit">Replace token</button><button type="button" class="btn-ghost" data-do="ib-remove">Remove</button></div>`;
   }
 
   pct(v) { return v == null ? '' : `${v < 0 ? '−' : v > 0 ? '+' : ''}${fixed(Math.abs(v), 2)}%`; }
 
   symbolHtml(symbol, chart) { return chart ? `<button type="button" data-sym="YAHOO:${esc(chart)}" title="Open the chart">${esc(symbol)}</button>` : `<b>${esc(symbol)}</b>`; }
-
-  /** Yahoo's ticker for a US stock or fund ("BRK B" → BRK-B). Others have exchange suffixes this can't tell for sure. */
-  chartOf(p) { return p && p.kind === 'STK' && p.currency === 'USD' && /^[A-Z][A-Z0-9]*( [A-Z])?$/.test(p.symbol) ? p.symbol.replace(' ', '-') : null; }
 
   profitHtml() {
     const p = this.page, r = this.data.report, gains = gainsOf(r), net = Object.fromEntries(Object.entries(gains).map(([d, g]) => [d, g.net]));
@@ -177,23 +231,24 @@ export class IbkrView {
       <div class="wa-cols"><div>${p.calendarHtml(net, today, days[0])}</div>
         <div class="wa-side"><h4>${esc(p.day ? dateOf(p.day).toLocaleDateString(locale, { weekday: 'long', day: 'numeric', month: 'long' }) : 'This month')}</h4>
         <table class="wa-table"><tbody>${lines.map(([l, v]) => `<tr><td><small>${l}</small></td><td class="${p.tone(v)}">${p.usd(v, true)}</td></tr>`).join('')}<tr><td><b>Total</b></td><td><b class="${p.tone(t.net)}">${p.usd(t.net, true)}</b></td></tr></tbody></table>
-        ${list.length ? `<table class="wa-table" style="margin-top:12px"><thead><tr><th>Closed trades</th><th>Profit</th></tr></thead><tbody>${list.map(([s, v]) => `<tr><td>${this.symbolHtml(s, this.chartOf(known.get(s)))}</td><td class="${p.tone(v)}">${p.usd(v, true)}</td></tr>`).join('')}</tbody></table>` : ''}
+        ${list.length ? `<table class="wa-table" style="margin-top:12px"><thead><tr><th>Closed trades</th><th>Profit</th></tr></thead><tbody>${list.map(([s, v]) => `<tr><td>${this.symbolHtml(s, chartOf(known.get(s)))}</td><td class="${p.tone(v)}">${p.usd(v, true)}</td></tr>`).join('')}</tbody></table>` : ''}
         ${trades.length > list.length ? `<p class="wa-note">And ${trades.length - list.length} more</p>` : ''}</div></div>
       ${p.lineHtml(net, last)}
       <p class="wa-note">${whole ? `How your account's value changed each day, open positions included, deposits and withdrawals left out.${year != null ? ` Return over the days shown here: ${this.pct(year)}.` : ''}` : 'Closed trades, dividends, interest and fees only: your Flex query has no daily account value.'} Commissions are already taken off closed trades.</p>`;
   }
 
   holdingsHtml() {
-    const p = this.page, r = this.data.report, day = Object.keys(r.nav).sort().at(-1), held = r.positions.reduce((s, x) => s + x.value, 0), total = day ? r.nav[day] : held + (r.cashTotal || 0), gain = r.positions.reduce((s, x) => s + x.gain, 0);
+    const p = this.page, closed = this.data.report, live = atPrices(closed, this.quotes), r = { ...closed, positions: live.positions }, day = Object.keys(r.nav).sort().at(-1), held = r.positions.reduce((s, x) => s + x.value, 0), total = day ? r.nav[day] + live.change : held + (r.cashTotal || 0), gain = r.positions.reduce((s, x) => s + x.gain, 0);
     const size = r.positions.reduce((s, x) => s + Math.abs(x.value), 0) || 1, qty = (v) => (p.hidden ? '••••' : new Intl.NumberFormat(locale, { maximumFractionDigits: 4 }).format(v));
     const names = { STK: 'Stocks and funds', OPT: 'Options', FUT: 'Futures', BOND: 'Bonds', FUND: 'Mutual funds', CRYPTO: 'Crypto', CASH: 'Currencies' }, kinds = new Map();
     for (const x of r.positions) kinds.set(names[x.kind] || 'Other', (kinds.get(names[x.kind] || 'Other') || 0) + x.value);
-    return `<div class="wa-hero"><b>${p.usd(total)}</b><span>at the close of ${esc(p.dm(r.until || day))}</span></div>
+    return `<div class="wa-hero"><b>${p.usd(total)}</b><span>${live.n ? `now, at live prices: <em class="${p.tone(live.change)}" style="font-style: normal">${p.usd(live.change, true)}</em> since the close of ${esc(p.dm(r.until || day))}` : `at the close of ${esc(p.dm(r.until || day))}`}</span></div>
       <div class="wa-tiles">${[...kinds].map(([k, v]) => p.tile(k, p.usd(v), total > 0 ? `${fixed((v / total) * 100, 1)}%` : '')).join('')}${r.cashTotal != null ? p.tile('Cash', p.usd(r.cashTotal), r.cash.length > 1 && !p.hidden ? esc(r.cash.map((c) => `${c.currency} ${formatNumber(c.amount, 0)}`).join(', ')) : total > 0 ? `${fixed((r.cashTotal / total) * 100, 1)}%` : '') : ''}${p.tile('Open profit', p.usd(gain, true), '', p.tone(gain))}</div>
       <table class="wa-table"><thead><tr><th>Holding</th><th>Quantity</th><th>Price</th><th>Value</th><th>Open profit</th><th>Share</th></tr></thead><tbody>
-      ${r.positions.map((x) => `<tr><td>${this.symbolHtml(x.symbol, this.chartOf(x))}${x.name ? `<br><small>${esc(x.name.length > 34 ? `${x.name.slice(0, 33)}…` : x.name)}</small>` : ''}</td><td>${qty(x.qty)}</td>
+      ${r.positions.map((x) => `<tr><td>${this.symbolHtml(x.symbol, chartOf(x))}${x.name ? `<br><small>${esc(x.name.length > 34 ? `${x.name.slice(0, 33)}…` : x.name)}</small>` : ''}</td><td>${qty(x.qty)}</td>
         <td>${x.price == null ? '—' : `${x.currency === 'USD' ? '$' : `${esc(x.currency)} `}${formatNumber(x.price, Math.min(4, smartDecimals(x.price)))}`}</td><td><b>${p.usd(x.value)}</b></td>
         <td class="${p.tone(x.gain)}">${p.usd(x.gain, true)}${x.cost ? `<br><small class="${p.tone(x.gain)}">${this.pct((x.gain / Math.abs(x.cost)) * 100)}</small>` : ''}</td>
-        <td><div class="wa-share" title="${fixed((Math.abs(x.value) / size) * 100, 1)}%"><i style="width:${(Math.abs(x.value) / size) * 100}%"></i></div></td></tr>`).join('') || '<tr><td colspan="6">No open positions</td></tr>'}</tbody></table>`;
+        <td><div class="wa-share" title="${fixed((Math.abs(x.value) / size) * 100, 1)}%"><i style="width:${(Math.abs(x.value) / size) * 100}%"></i></div></td></tr>`).join('') || '<tr><td colspan="6">No open positions</td></tr>'}</tbody></table>
+      ${live.n ? `<p class="wa-note">${live.n === r.positions.length ? 'Prices' : `${live.n} of ${r.positions.length} prices`} are live, US market hours only. Trades, deposits and cash are from the report, so what you did after ${esc(p.dm(r.until || day))} isn't in it yet.</p>` : ''}`;
   }
 }

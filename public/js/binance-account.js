@@ -101,7 +101,7 @@ const cls = (v) => (v > 0 ? 'up' : v < 0 ? 'down' : '');
 
 export class BinanceAccountView {
   /** getViews: the charts; getView: the active one; onUpdate: the details have something new to show. */
-  constructor({ getViews, getView, onUpdate, onPick }) {
+  constructor({ getViews, getView, onUpdate, onPick, tell }) {
     Object.assign(this, { getViews, getView, onUpdate });
     this.on = !!api;
     this.state = { charts: true, ...store.get('binanceView', {}) };
@@ -115,7 +115,7 @@ export class BinanceAccountView {
     document.head.append(style);
     this.marks = new MarkFeed(() => { if (!document.hidden) this.onUpdate(); });
     this.buildSettings();
-    this.wallet = new WalletPage({ api, ask, connected: () => this.connected, onPick: onPick || ((full) => getView()?.setSymbol(full)) });
+    this.wallet = new WalletPage({ api, ask, connected: () => this.connected, onPick: onPick || ((full) => getView()?.setSymbol(full)), tell });
     this.refreshStatus();
     setInterval(() => { if (!document.hidden) this.tick(); }, 1000);
   }

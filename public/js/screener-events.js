@@ -27,7 +27,7 @@ const isEventIdea = (id) => id === 'evup' || id === 'evdown';
 export function activeEvent(items, pick, idea, now = Date.now() / 1000) {
   const found = items.find((e) => e.id === pick);
   if (found) return found;
-  const newest = items[0];
+  const newest = items.find((e) => !e.symbol) || items[0]; // one about everything before a single company's
   return newest && (isEventIdea(idea) || (pick !== 'none' && momentOf(newest) > now - LATEST * DAY)) ? newest : null;
 }
 

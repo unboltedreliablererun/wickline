@@ -11,6 +11,7 @@ import { appZone, instantText } from './time-display.js';
 import { CryptoScreener } from './crypto-screener.js';
 import { momentOf, TYPES } from './event-moves.js';
 import { logged, activeEvent, eventIdeas, eventOptions, eventTag, sinceText } from './screener-events.js';
+import { StockNews, bigNews, newsTag } from './stock-news.js';
 import { groupName as sectorName, MARKETS as HEATMAP_MARKETS, tileCode } from './heatmap.js';
 
 /** Markets: the heatmap's stock markets ('us' is every US-listed stock; the others, a market's largest companies). */
@@ -76,6 +77,21 @@ function fallTags(r) {
   return `<span class="sc-tag ${tone}" title="${esc(`${what}.${when}`)}">${esc(label)}</span>${r.fall.peers ? '<span class="sc-tag info" title="Most of its industry stopped falling clearly earlier">Industry holding up</span>' : ''}`;
 }
 
+/** The day `n` trading days ago, about (holidays aren't known). */
+function sessionDay(n, now = Date.now()) {
+  const d = new Date(now);
+  for (let k = n; k > 0 || [0, 6].includes(d.getUTCDay());) { d.setUTCDate(d.getUTCDate() - 1); if (![0, 6].includes(d.getUTCDay())) k--; }
+  return d.getTime() / 1000;
+}
+/** The warning about a jump that hasn't held yet. news: the week's big news; events: the event log's. */
+export function jumpTag(r, news, events) {
+  const j = r.fall?.jump;
+  if (!j) return '';
+  const day = sessionDay(j.ago), ev = events.find((e) => e.symbol === r.s && Math.abs(momentOf(e) - day) <= 3 * 86400), story = news?.find((n) => Math.abs(n.t - day) <= 2.5 * 86400);
+  const why = ev?.name || story?.title;
+  return `<span class="sc-tag down" title="${esc(`Rose ${pct(j.pct, 1)} in a day, ${sessions(j.ago)}, and hasn't closed at or above that price 5 days in a row since. Jumps like this often fade.${why ? ` ${why}` : ''}`)}">${why ? 'Jumped on news' : 'Jumped'} ${pct(j.pct, 0)}, not held</span>`;
+}
+
 const pct = (v, d = 2) => (v == null ? '—' : `${v > 0 ? '+' : v < 0 ? '−' : ''}${fixed(Math.abs(v), d)}%`);
 const cls = (v) => (v > 0 ? 'up' : v < 0 ? 'down' : '');
 export function fmtCap(m, cur = 'USD') {
@@ -134,6 +150,7 @@ export class Screener {
     const saved = store.get('screener', {});
     this.state = { market: 'us', idea: 'gainers', cap: 2e9, vol: 5e5, sector: '', priceMin: 0, ...saved };
     if (!MARKETS.some(([k]) => k === this.state.market)) this.state.market = 'us';
+    this.news = new StockNews(() => { this.newsPaint ||= setTimeout(() => { this.newsPaint = null; if (this.state.tab !== 'futures') this.render(); }, 1500); });
     this.sort = null; // column clicked by the user (else the idea's own order)
 
     // The Crypto tab has a body of its own, so each tab keeps its place.
@@ -373,6 +390,8 @@ export class Screener {
     const capCur = d.capCur || 'USD';
     this.all = all;
     this.shown = all.slice(0, this.limit);
+    if (st.idea === 'fallen' && (st.market === 'us')) this.news.want(this.shown.slice(0, 80).map((r) => r.s));
+    const news = (r) => (st.idea === 'fallen' ? bigNews(this.news.get(r.s), r.s, r.n) : null);
     const sort = this.sort || IDEAS.find((x) => x.id === st.idea).sort;
     const sectors = [...new Set(d.rows.map((r) => r.sec).filter(Boolean))].sort();
     const inds = new Map(); // the industries of the picked sector, with their number of stocks
@@ -398,7 +417,7 @@ export class Screener {
         case 'm': return `<td>${fmtCap(r.m, capCur)}</td>`;
         case 'rsi': return `<td class="${r.rsi > 70 ? 'down' : r.rsi < 30 ? 'up' : ''}">${r.rsi != null ? r.rsi.toFixed(0) : '—'}</td>`;
         case 'sec': return `<td class="sc-sec">${esc(sectorName(r.sec))}</td>`;
-        case 'sig': return `<td class="sc-tags">${eventTag(r, this.since, EVENT_MOVE)}${log.own.has(r.s) ? `<span class="sc-tag info" title="${esc(`${log.own.get(r.s).name} (${log.own.get(r.s).date}, event log)`)}">${esc(TYPES[log.own.get(r.s).type])}</span>` : ''}${fallen && r.fall ? fallTags(r) : ''}${r.sig.slice(0, fallen ? 1 : this.since ? 2 : 3).map((id) => tag(r, id)).join('')}</td>`;
+        case 'sig': return `<td class="sc-tags">${eventTag(r, this.since, EVENT_MOVE)}${log.own.has(r.s) ? `<span class="sc-tag info" title="${esc(`${log.own.get(r.s).name} (${log.own.get(r.s).date}, event log)`)}">${esc(TYPES[log.own.get(r.s).type])}</span>` : ''}${fallen && r.fall ? fallTags(r) + jumpTag(r, news(r), log.items) + newsTag(news(r)) : ''}${r.sig.slice(0, fallen ? 1 : this.since ? 2 : 3).map((id) => tag(r, id)).join('')}</td>`;
         default: return '<td></td>';
       }
     };

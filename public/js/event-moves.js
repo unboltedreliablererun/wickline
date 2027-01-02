@@ -10,7 +10,7 @@ import { closesEarly } from './us-session.js';
 const DAY = 86400;
 export const TYPES = Object.freeze({
   war: 'War or military action', bank: 'Central bank', trade: 'Trade and tariffs', politics: 'Politics', crisis: 'Financial crisis',
-  crypto: 'Crypto', leader: 'Company leadership', company: 'Other company news', health: 'Health or disaster', other: 'Other',
+  crypto: 'Crypto', energy: 'Oil, gas and energy', tech: 'Breakthrough or product', leader: 'Company leadership', company: 'Other company news', health: 'Health or disaster', other: 'Other',
 });
 /** id → [label, days after the event]. d1 is the first close after it. */
 export const SPANS = Object.freeze({ d1: ['First close', 1], w1: ['1 week', 7], m1: ['1 month', 30], m3: ['3 months', 91] });
@@ -70,16 +70,16 @@ export function typical(values) {
 }
 
 /**
- * Days of the last `days` with a move of at least 2% and 5 times the symbol's usual one, without an event on or next to
+ * Days of the last `days` with a move of at least 2% (or least(symbol)) and `times` the symbol's usual one, without an event on or next to
  * them: [{ d, moves: [{ s, pct }] }], newest first. prices: Map symbol → closesOf().
  */
-export function bigMoves(prices, events, { now = Date.now() / 1000, days = 120, max = 10 } = {}) {
+export function bigMoves(prices, events, { now = Date.now() / 1000, days = 120, max = 10, times = 5, least = () => 2 } = {}) {
   const from = dayOf(now - days * DAY), near = new Set(), found = new Map();
   for (const e of events) for (const k of [-1, 0, 1, 2]) near.add(dayOf(unixOf(e.date) + k * DAY));
   for (const [s, c] of prices) {
     for (let i = c.length - 1; i > 30 && c[i].d >= from; i--) {
       const r = (c[i].c / c[i - 1].c - 1) * 100, usual = typical(Array.from({ length: 30 }, (_, j) => Math.abs(c[i - 1 - j].c / c[i - 2 - j]?.c - 1) * 100));
-      if (Math.abs(r) >= 2 && usual && Math.abs(r) >= 5 * usual.mid && !near.has(c[i].d)) found.set(c[i].d, [...(found.get(c[i].d) || []), { s, pct: r }]);
+      if (Math.abs(r) >= least(s) && usual && Math.abs(r) >= times * usual.mid && !near.has(c[i].d)) found.set(c[i].d, [...(found.get(c[i].d) || []), { s, pct: r }]);
     }
   }
   return [...found].map(([d, moves]) => ({ d, moves: moves.sort((a, b) => Math.abs(b.pct) - Math.abs(a.pct)) })).sort((a, b) => (a.d < b.d ? 1 : -1)).slice(0, max);
@@ -114,6 +114,41 @@ export const STARTERS = Object.freeze([
   s('2026-01-03', 'war', 'US strikes Venezuela'), s('2026-02-28', 'war', 'US and Israel attack Iran'),
 ]);
 
+/** The move in % that makes an event big enough for a symbol: 5 for stocks, coins, oil and gas, less for what moves less. */
+export const bigFor = (symbol) => (/^\^(?!VIX)/.test(symbol) ? 1.5 : symbol === 'GC=F' ? 2.5 : symbol === 'DX-Y.NYB' ? 1 : 5);
+/** Watched for big days besides the log's own columns: gas prices and the largest technology companies. */
+export const WATCH = Object.freeze(['RB=F', 'NG=F', 'AAPL', 'MSFT', 'GOOGL', 'AMZN', 'META', 'TSLA', 'AMD', 'AVGO', 'TSM', 'INTC', 'MU', 'PLTR']);
+const ASK = { '^GSPC': 'stock market', '^IXIC': 'Nasdaq stocks', '^NDX': 'Nasdaq stocks', 'BTC-USD': 'Bitcoin', 'ETH-USD': 'Ethereum', 'SOL-USD': 'Solana crypto', 'XRP-USD': 'XRP crypto', 'GC=F': 'gold price', 'CL=F': 'oil prices', 'RB=F': 'gasoline prices', 'NG=F': 'natural gas prices',
+  NVDA: 'Nvidia', AAPL: 'Apple stock', MSFT: 'Microsoft', GOOGL: 'Google Alphabet', AMZN: 'Amazon stock', META: 'Meta Platforms', TSLA: 'Tesla', AMD: 'AMD stock', AVGO: 'Broadcom', TSM: 'TSMC', INTC: 'Intel stock', MU: 'Micron', PLTR: 'Palantir' };
+/** What to search the news for when a symbol had a big day. */
+export const askFor = (symbol) => ASK[symbol] || (/-USD$/.test(symbol) ? `${labelOf(symbol)} crypto` : `${symbol} stock`);
+/** News that moves everything, searched for by itself: [type, search]. */
+export const TOPICS = Object.freeze([
+  ['war', '("declares war" OR airstrikes OR bombing OR invasion OR "missile strikes" OR "military strikes")'],
+  ['trade', '(tariffs OR sanctions OR "trade war" OR "export controls")'],
+  ['bank', '("Federal Reserve" OR "interest rates" OR "rate cut" OR "rate hike")'],
+]);
+const KINDS = [
+  ['leader', /\b(ceo|chief executive|cfo|chairman|founder)\b.*\b(steps? down|resigns?|ousted|fired|appoint\w*|names?|named|returns?|rehir\w*|hires?|reinstat\w*|replac\w*|dies|quits?|back)\b|\b(names?|appoints?|hires?|rehires?|fires?|ousts?|reinstates?|brings? back)\b.*\b(ceo|chief executive)\b/i],
+  ['war', /\b(war|invasion|invades?|airstrikes?|air strikes?|bomb(?:s|ed|ing|ings)?|missiles?|troops|military (?:action|strikes?|operation)|ceasefire|nuclear (?:sites?|strike)|drone (?:attacks?|strikes?)|attacks? (?:on )?(?:iran|israel|ukraine|russia|taiwan))\b/i, /\b(trade|price|bidding|chip|ai|console|streaming|talent) wars?\b/i],
+  ['trade', /\b(tariffs?|trade (?:war|deal|talks)|sanctions?|export (?:controls?|curbs?|ban)|duties)\b/i],
+  ['bank', /\b(fed|fomc|federal reserve|central bank|ecb|boj|bank of japan|rate (?:cut|hike)s?|interest rates?|inflation|cpi|jobs report|payrolls)\b/i],
+  ['crypto', /\b(bitcoin|crypto\w*|ethereum|ether|stablecoins?|blockchain|solana|xrp|btc|eth|binance|coinbase)\b/i],
+  ['energy', /\b(oil|crude|opec\+?|gasoline|gas prices?|natural gas|lng|refiner(?:y|ies)|energy prices?)\b/i],
+  ['crisis', /\b(bank (?:run|failure|collapse)|bankruptcy|chapter 11|defaults?|recession|credit rating|downgrades? us|bailout|liquidity crisis)\b/i],
+  ['tech', /\b(breakthrough|unveils?|launch(?:es|ed)?|new (?:chip|model|product|gpu|ai)|patent|quantum|approv(?:es|ed|al))\b/i],
+  ['health', /\b(pandemic|outbreak|virus|earthquake|hurricane|tsunami|typhoon|wildfires?)\b/i],
+  ['politics', /\b(election|president|congress|senate|parliament|government shutdown|prime minister|impeach\w*|supreme court)\b/i],
+];
+/** The type of event a headline is about; a symbol's own news is company news unless the words say more. */
+export function typeOf(title, symbol = '') {
+  for (const [id, yes, no] of KINDS) if (yes.test(no ? title.replace(new RegExp(no.source, 'gi'), '') : title)) return id;
+  return symbol && !/^\^|=F$|-USD$|^DX/.test(symbol) ? 'company' : /-USD$/.test(symbol) ? 'crypto' : /^(CL|RB|NG)=F$/.test(symbol) ? 'energy' : 'other';
+}
+
+/** Whether an event moved anything enough: some symbol's first close, or its week for the slower ones. moves: [[symbol, movesAfter()]]. */
+export const wasBig = (moves) => moves.some(([s, m]) => m && (Math.abs(m.d1 ?? 0) >= bigFor(s) || Math.abs(m.w1 ?? 0) >= 2 * bigFor(s)));
+
 /** The moment whose last close before it an event counts from: its time, else the start of its date. */
 export const momentOf = (e) => e.t ?? unixOf(e.date);
 
@@ -126,9 +161,10 @@ export function cleanLog(v) {
     ids.add(e.id);
     items.push({
       id: e.id, name: str(e.name, 200).trim(), type: Object.hasOwn(TYPES, e.type) ? e.type : 'other', date: e.date, t: Number.isFinite(e.t) ? e.t : null,
-      note: str(e.note, 2000), link: /^https?:\/\//.test(e.link) ? str(e.link, 1000) : '', symbol: toSymbol(str(e.symbol, 40)),
+      ...(e.auto === true && { auto: true }), note: str(e.note, 2000), link: /^https?:\/\//.test(e.link) ? str(e.link, 1000) : '', symbol: toSymbol(str(e.symbol, 40)),
     });
   }
   const symbols = [...new Set((Array.isArray(v.symbols) ? v.symbols : SYMBOLS).map((x) => toSymbol(str(x, 40))).filter(Boolean))].slice(0, 12);
-  return { items, symbols: symbols.length ? symbols : [...SYMBOLS] };
+  const gone = Array.isArray(v.gone) ? v.gone.filter((x) => typeof x === 'string' && x.length <= 64).slice(-1000) : []; // events the app found that were deleted: not added again
+  return { items, ...(gone.length && { gone }), symbols: symbols.length ? symbols : [...SYMBOLS] };
 }

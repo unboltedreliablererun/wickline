@@ -61,6 +61,8 @@ import { initHistoryUI, openHistorySettings } from './history-ui.js';
 import { createMcpBridge, mcpEnabled, setMcpEnabled, mcpSetupText } from './mcp-bridge.js';
 import { Screener } from './screener.js';
 import { NewsPanel } from './news.js';
+import { FullScreen } from './full-screen.js';
+import { NewsAlerts } from './stock-news.js';
 import { TradingPanel } from './trading.js';
 import { HeatmapPanel, groupName as sectorName } from './heatmap.js';
 import { OptionsPanel } from './options.js';
@@ -250,6 +252,7 @@ const chartsEl = $('#charts');
 const views = [];
 let activeView = null;
 let maximized = null;
+let full = null; // full-screen.js, once the panels are there
 let crosshairOwner = null;
 const allowNotice = createNoticeLimiter(); // notify() toasts, per script
 
@@ -296,6 +299,8 @@ function createView(state) {
     onDrawingsReveal: () => setDrawingsHidden(false),
     onDrawingHistory: (x) => { if (x === activeView) { syncDrawingHistory(); details.syncLayers(); } },
     onMaximize: (x) => setMaximized(maximized === x ? null : x),
+    onFull: (x) => { if (x !== maximized && views.length > 1) setMaximized(x); full?.toggle(chartsEl); if (full?.full !== chartsEl) setMaximized(null); },
+    onClose: () => full?.closeCharts(true),
     onPopout: popout,
     onSearch: (x) => { setActive(x); openSymbolSearch(x); },
     onEditScript: (x, id) => { if (id) editor.edit(id); },
@@ -307,11 +312,15 @@ function createView(state) {
   return v;
 }
 
+/** A symbol picked in a panel: on the active chart, which is brought back when something hides it. */
+function pickSymbol(symbol) { full?.showCharts(); activeView?.setSymbol(symbol); }
+
 // Only the trading bot is shown (its button "Show only the bot"): what's hidden stops working, too.
 let botAlone = false;
 function setBotAlone(on) {
   if (on === botAlone) return;
   botAlone = on;
+  if (on) { full?.leave(); full?.closeCharts(false); }
   document.body.classList.toggle('bot-alone', on);
   restQuotes(on);
   for (const v of views) v.rest(on);
@@ -1531,7 +1540,7 @@ const trading = new TradingPanel({
   getView: () => activeView,
   getViews: () => views,
   toast,
-  onPick: (full) => activeView?.setSymbol(full),
+  onPick: pickSymbol,
   evaluate: !POPOUT,
 });
 $('#tr-btn').addEventListener('click', () => trading.toggle());
@@ -1545,25 +1554,43 @@ $('#rp-btn').addEventListener('click', () => {
 
 // Screener: rows open on the active chart.
 const screener = new Screener({
-  onPick: (full) => activeView?.setSymbol(full),
+  onPick: pickSymbol,
   getActiveSymbol: () => activeView?.state.symbol.replace(/^YAHOO:/, ''),
 });
 $('#sc-btn').addEventListener('click', () => screener.toggle());
 
 // Stock heatmap: tiles open on the active chart.
-const heatmap = new HeatmapPanel({ onPick: (full) => activeView?.setSymbol(full) });
+const heatmap = new HeatmapPanel({ onPick: pickSymbol });
 $('#hm-btn').addEventListener('click', () => heatmap.toggle());
 
 // News: tickers open on the active chart; the symbol tab follows the active chart.
+// Big news about the watchlist's stocks, when asked for (js/stock-news.js). Names help to tell whose news a headline is.
+let stockNames = null;
+const newsAlerts = POPOUT ? null : new NewsAlerts({
+  stocks: () => {
+    if (!stockNames) { stockNames = new Map(); usNames().then((m) => { stockNames = m; }).catch(() => {}); }
+    return symbolsOf(watchSymbols).filter((s) => /^YAHOO:[A-Z][A-Z0-9.-]*$/.test(s) && !/-USD$/.test(s)).map((s) => ({ s: s.slice(6), n: stockNames.get(s.slice(6)) || '' }));
+  },
+  show: (symbol, news, more) => {
+    const text = `${news.label}: ${news.title} (${news.source})${more ? `, and ${more} more` : ''}`;
+    toast(`${symbol} · ${text}`, 12000);
+    chime();
+    popUp(`Big news: ${symbol}`, text, () => pickSymbol(`YAHOO:${symbol}`), `news-${symbol}`);
+  },
+});
+
 const newsPanel = new NewsPanel({
-  onPick: (full) => activeView?.setSymbol(full),
+  alerts: newsAlerts,
+  onPick: pickSymbol,
   getActiveSymbol: () => activeView?.state.symbol,
 });
 $('#nw-btn').addEventListener('click', () => newsPanel.toggle());
 
+if (!POPOUT) full = new FullScreen({ charts: chartsEl, side: $('#watchlist'), closeSide: () => { document.body.classList.add('wl-closed'); document.body.classList.remove('wl-open'); } });
+
 // Options: the option chain of the active chart's symbol; a contract opens its own chart there.
 const optionsPanel = new OptionsPanel({
-  onPick: (full) => activeView?.setSymbol(full),
+  onPick: pickSymbol,
   getActiveSymbol: () => activeView?.state.symbol,
 });
 $('#op-btn').addEventListener('click', () => optionsPanel.toggle());
@@ -1627,7 +1654,7 @@ const watchlistList = new QuoteList($('#wl-rows'), {
 });
 
 // The active chart's symbol in more detail, under the watchlist.
-const details = new SymbolDetails({ after: $('#wl-rows'), getView: () => activeView, onPick: (full) => activeView?.setSymbol(full), account: () => binanceAccount,
+const details = new SymbolDetails({ after: $('#wl-rows'), getView: () => activeView, onPick: pickSymbol, account: () => binanceAccount,
   layers: { onShowDrawings: () => setDrawingsHidden(false), onAdd: () => openIndicators() } });
 
 // A click anywhere on a date field opens its calendar, not only on the small icon.
@@ -2069,7 +2096,7 @@ if (!POPOUT) {
 if (!POPOUT) setupWakeHelp();
 
 // Trades a strategy by itself with pretend money (js/bot.js).
-if (!POPOUT) new BotPage({ watchlist: () => watchSymbols, onPick: (full) => activeView?.setSymbol(full), view: () => activeView, alone: setBotAlone, toast }); // eslint-disable-line no-new
+if (!POPOUT) new BotPage({ watchlist: () => watchSymbols, onPick: pickSymbol, view: () => activeView, alone: setBotAlone, toast }); // eslint-disable-line no-new
 
 /** The chart's symbol into the shown watchlist, or out of it. */
 function watchChart(add) {
@@ -2093,6 +2120,7 @@ document.addEventListener('keydown', (e) => {
     if (!layoutMenu.hidden || !toolMenu.hidden || !moreMenu.hidden) { layoutMenu.hidden = true; toolMenu.hidden = true; moreMenu.hidden = true; return; }
     if (tfBar.closeMenu()) return;
     if (settingsOpen()) { closeSettings(); return; }
+    if (full?.leave()) { setMaximized(null); return; }
     if (activeView?.cancelReplayPick()) { syncHeader(); return; }
     if (activeView?.cancelDrawing()) return;
     selectTool('cursor');

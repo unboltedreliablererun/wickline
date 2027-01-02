@@ -1249,6 +1249,21 @@ async function news(symbol = '', region = 'us') {
   return body;
 }
 
+// Headlines of past days for the event log: a Google News search between two dates. Kept: old days don't change.
+const findCache = new Map(); // address → { t, stories }
+async function findNews(q, from, to) {
+  const url = `https://news.google.com/rss/search?${new URLSearchParams({ q: `${q} after:${dayText(from - 86400)} before:${dayText(to + 86400)}`, hl: 'en-US', gl: 'US', ceid: 'US:en' })}`;
+  const hit = findCache.get(url), now = Math.floor(Date.now() / 1000);
+  if (hit && Date.now() - hit.t < (to > now - 2 * 86400 ? 10 * 60000 : 24 * 3600000)) return hit.stories;
+  const r = await siteFetch(url, { headers: { 'User-Agent': UA, Accept: 'application/rss+xml, application/xml, text/xml, */*' }, signal: AbortSignal.timeout(12000) });
+  if (!r.ok) throw Object.assign(new Error(`Google News answered ${r.status}`), { status: r.status === 429 ? 429 : 502 });
+  const stories = foundStories(await r.text(), { from, to, now });
+  if (findCache.size > 500) findCache.clear();
+  findCache.set(url, { t: Date.now(), stories });
+  return stories;
+}
+const dayText = (t) => new Date(t * 1000).toISOString().slice(0, 10);
+
 // Yahoo's calendar data (the same that powers its earnings and economic calendars).
 async function yahooCalendar(entityIdType, includeFields, operands, sortField, sortType, offset = 0, retry = true) {
   const sess = await getYahooSession();
@@ -1572,6 +1587,11 @@ async function handleApi(url, req, res, mcp) {
       if (symbol && !/^[A-Z0-9.\-^=]{1,12}$/.test(symbol)) return sendJson(res, 400, { error: 'bad symbol' });
       if (!Object.hasOwn(NEWS_REGIONS, region)) return sendJson(res, 400, { error: 'bad region' });
       return sendJson(res, 200, await news(symbol, region));
+    }
+    if (url.pathname === '/api/news/find') {
+      const q = (p.get('q') || '').trim(), from = Number(p.get('from')), to = Number(p.get('to'));
+      if (!q || q.length > 300 || !(from > 0) || !(to > from) || to - from > 40 * 86400) return sendJson(res, 400, { error: 'bad search' });
+      return sendJson(res, 200, { stories: await findNews(q, from, to) });
     }
     if (url.pathname === '/api/calendar') return sendJson(res, 200, await calendar());
     if (url.pathname === '/api/cryptocap') {

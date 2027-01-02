@@ -11,11 +11,11 @@ import { LISTICLE, NEWS_KINDS, names } from './stock-news.js';
 const DAY = 86400;
 /** The kinds a plan looks for besides the Screener's: money borrowed or raised, and products, breakthroughs and contracts. */
 export const PLAN_KINDS = [
-  ...NEWS_KINDS.slice(0, 4),
+  ...NEWS_KINDS.slice(0, 5),
   ['debt', 'Debt or raising money', /\b(debts?|(?:convertible|senior|secured) (?:notes?|bonds?)|notes offering|bond sale|borrow\w*|loans?|credit facility|refinanc\w*|(?:share|stock|equity|public) offering|at-the-market|dilut\w*|raises? \$|bankruptcy|chapter 11|going concern|default(?:s|ed)?)\b/i],
-  NEWS_KINDS[4],
+  NEWS_KINDS[5],
   ['tech', 'Product, breakthrough or contract', /\b(breakthrough|unveils?|launch(?:es|ed)?|new (?:chip|gpu|model|product|platform)|patent|fda|approv(?:al|es|ed)|contracts?|partnership|partners with|signs? .{0,40}(?:deal|agreement)|data cent(?:er|re))\b/i],
-  ...NEWS_KINDS.slice(5),
+  ...NEWS_KINDS.slice(6, 7),
 ];
 
 /** How much a price moved, as a yearly volatility (0.5 = 50%), over the last n closes; null with too few. */

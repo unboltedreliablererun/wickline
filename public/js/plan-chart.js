@@ -20,6 +20,14 @@ export function roundSteps(lo, hi, about = 6) {
   return out;
 }
 
+/** The prices shown, moved by some dollars; never under zero. */
+export function shifted([lo, hi], by) { const d = Math.max(by, 0.0001 - lo); return [lo + d, hi + d]; }
+/** The prices shown, `by` times as many, around a place in the picture (0 at the bottom, 1 at the top). */
+export function zoomed([lo, hi], by, at = 0.5) {
+  const mid = lo + (hi - lo) * at, size = Math.min(Math.max((hi - lo) * by, mid * 0.02), mid * 20), low = Math.max(0.0001, mid - size * at);
+  return [low, low + size];
+}
+
 /** The first of each month within `days` from now: [{ day, label }], thinned to at most `max`; the years where they change. */
 export function monthMarks(days, now = Date.now(), max = 12) {
   const out = [], d = new Date(now);
@@ -31,6 +39,7 @@ export function monthMarks(days, now = Date.now(), max = 12) {
 
 export class PlanChart {
   constructor() {
+    this.views = new Map(); // plan id → the prices it was moved to
     this.spot = null; // what is pointed at: { id, x, y }, each 0..1
     new ResizeObserver(() => this.draw()).observe(document.documentElement);
     new MutationObserver(() => this.draw()).observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme', 'style'] });
@@ -40,8 +49,9 @@ export class PlanChart {
   get plain() { return ['call', 'put'].includes(kindOf(this.now.p)); }
 
   html(p, price, days, iv) {
-    this.now = { p, price, days, iv, range: priceRange(p, price) };
+    this.now = { p, price, days, iv, range: this.views.get(p.id) || priceRange(p, price) };
     return `<div class="pl-chart"><h4>What you would have if you ${this.plain ? 'closed it' : 'closed all of it'}</h4><div class="pl-read" aria-live="polite"></div>
+      <div class="pl-move" role="group" aria-label="Prices shown"><span>Drag up or down, or scroll over the chart to zoom</span><button type="button" data-move="up" title="Higher prices" aria-label="Higher prices">↑</button><button type="button" data-move="down" title="Lower prices" aria-label="Lower prices">↓</button><button type="button" data-move="in" title="Zoom in" aria-label="Zoom in">+</button><button type="button" data-move="out" title="Zoom out" aria-label="Zoom out">−</button><button type="button" data-move="reset" title="Back to the default view">Reset view</button></div>
       <div class="pl-plot" tabindex="0" role="application" aria-label="Dates from today to expiry against the price of ${esc(labelOf(p.symbol))}. Use the arrow keys."><canvas></canvas></div>
       <div class="pl-key"><span><i style="background:var(--up)"></i>Makes money</span><span><i style="background:var(--down)"></i>Loses money</span><span><i style="height:2px;vertical-align:3px;background:var(--text-strong)"></i>Break-even on each day</span><span>Stronger color: more</span></div></div>`;
   }
@@ -50,8 +60,34 @@ export class PlanChart {
     this.el = el;
     if (!el || !this.now) return;
     const plot = el.querySelector('.pl-plot'), at = (e) => { const r = plot.getBoundingClientRect(); this.point((e.clientX - r.left) / r.width, 1 - (e.clientY - r.top) / r.height); };
-    plot.addEventListener('pointermove', at);
-    plot.addEventListener('pointerdown', at);
+    let drag = null;
+    plot.addEventListener('pointerdown', (e) => {
+      at(e);
+      if (e.button) return;
+      drag = { y: e.clientY, range: this.now.range, moved: false };
+      plot.setPointerCapture(e.pointerId);
+    });
+    plot.addEventListener('pointermove', (e) => {
+      if (drag && (drag.moved ||= Math.abs(e.clientY - drag.y) > 4)) {
+        const [lo, hi] = drag.range;
+        plot.classList.add('drag');
+        this.look(shifted([lo, hi], ((e.clientY - drag.y) / plot.getBoundingClientRect().height) * (hi - lo)));
+      }
+      at(e);
+    });
+    for (const end of ['pointerup', 'pointercancel']) plot.addEventListener(end, () => { drag = null; plot.classList.remove('drag'); });
+    plot.addEventListener('wheel', (e) => {
+      if (e.ctrlKey || !e.deltaY) return;
+      e.preventDefault();
+      const r = plot.getBoundingClientRect();
+      this.look(zoomed(this.now.range, e.deltaY > 0 ? 1.15 : 1 / 1.15, 1 - (e.clientY - r.top) / r.height));
+      at(e);
+    }, { passive: false });
+    plot.addEventListener('dblclick', () => this.look(null));
+    el.querySelector('.pl-move').addEventListener('click', (e) => {
+      const m = e.target.closest('[data-move]')?.dataset.move, [lo, hi] = this.now.range, step = (hi - lo) * 0.25;
+      if (m) this.look(m === 'reset' ? null : m === 'up' ? shifted([lo, hi], step) : m === 'down' ? shifted([lo, hi], -step) : zoomed([lo, hi], m === 'in' ? 0.7 : 1 / 0.7));
+    });
     plot.addEventListener('pointerleave', (e) => { if (e.pointerType === 'mouse' && document.activeElement !== plot) { this.spot = null; this.read(); } });
     plot.addEventListener('blur', () => { this.spot = null; this.read(); });
     plot.addEventListener('keydown', (e) => {
@@ -65,8 +101,17 @@ export class PlanChart {
     this.draw();
   }
 
+  /** Shows other prices: [lowest, highest], or null for the ones it chooses itself. Kept for this plan until the app closes. */
+  look(range) {
+    const { p, price } = this.now;
+    if (range) this.views.set(p.id, range); else this.views.delete(p.id);
+    this.now.range = range || priceRange(p, price);
+    if (this.spot) { const [lo, hi] = this.now.range; this.spot.y = Math.min(1, Math.max(0, this.spot.y)); if (!(hi > lo)) this.spot = null; }
+    this.draw();
+  }
+
   /** Where it stands while nothing is pointed at: today, at the price now. */
-  rest() { const { price, range: [lo, hi] } = this.now; return { x: 0, y: (price - lo) / (hi - lo) }; }
+  rest() { const { price, range: [lo, hi] } = this.now; return { x: 0, y: (price - lo) / (hi - lo), off: price < lo || price > hi }; }
 
   point(x, y) {
     const clip = (v) => Math.min(1, Math.max(0, v));
@@ -86,7 +131,7 @@ export class PlanChart {
     for (const x of plot.querySelectorAll('.cx, .cy, .dot')) x.remove();
     const put = (c, css) => { const i = document.createElement('i'); i.className = c; Object.assign(i.style, css); plot.append(i); };
     if (this.spot) { put('cx', { left: `${s.x * 100}%` }); put('cy', { top: `${(1 - s.y) * 100}%` }); }
-    put('dot', { left: `${s.x * 100}%`, top: `${(1 - s.y) * 100}%` });
+    if (!s.off) put('dot', { left: `${s.x * 100}%`, top: `${(1 - s.y) * 100}%` });
   }
 
   draw() {
@@ -128,8 +173,11 @@ export class PlanChart {
     const put = (c, text, style) => { const s = document.createElement('span'); s.className = c; s.textContent = text; Object.assign(s.style, style); plot.append(s); };
     for (const v of roundSteps(lo, hi)) put('y', `$${v.toLocaleString(locale)}`, { top: `${Y(v)}px` });
     for (const m of monthMarks(days, Date.now(), Math.max(3, Math.floor(w / 62)))) if (m.day / days < 0.97) put('x', m.label, { left: `${(m.day / days) * 100}%` });
-    put('tag', `Now ${cash(price)}`, { left: '6px', top: `${Y(price)}px` });
-    if (last != null) put('tag', `Break-even ${cash(last)}`, { right: '6px', top: `${Math.max(10, Y(last) - 12)}px` });
+    const inView = (v) => v >= lo && v <= hi, edge = (v) => `${Math.min(h - 10, Math.max(10, Y(v)))}px`;
+    put('tag', `Now ${cash(price)}${inView(price) ? '' : price > hi ? ' ↑' : ' ↓'}`, { left: '6px', top: edge(price) });
+    const reset = this.el.querySelector('[data-move=reset]');
+    if (reset) reset.disabled = !this.views.has(p.id);
+    if (last != null) put('tag', `Break-even ${cash(last)}${inView(last) ? '' : last > hi ? ' ↑' : ' ↓'}`, { right: '6px', top: `${Math.min(h - 10, Math.max(10, Y(last) - 12))}px` });
     this.read();
   }
 }

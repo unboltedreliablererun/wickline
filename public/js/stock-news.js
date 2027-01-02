@@ -13,8 +13,10 @@ export const NEWS_KINDS = [
   ['deal', 'Buyout or merger', /\b(acquires?|acquisition|acquired|merger|merges?|buyout|takeover|to buy .+ for|bid for|go(?:ing)? private|spin-?off|stake in)\b/i],
   ['buyback', 'Share buyback', /\b(buy-?backs?|share repurchase|repurchase program|stock split|special dividend)\b/i],
   ['probe', 'Investigation or lawsuit', /\b(investigat\w*|probe[sd]?|lawsuits?|sues?|sued|antitrust|subpoena\w*|fraud|recalls?|fined?|settle(?:s|ment)|doj|ftc|export (?:ban|curbs?|controls?|license))\b/i],
+  ['drug', 'Drug or trial result', /\b(fda|ema|(?:phase|stage) (?:\d|i+)\w*|(?:late|mid|early)-stage|clinical|trial (?:results?|data|success|failure)|(?:drug|vaccine|therapy|treatment|pill|shot)\b.{0,60}\b(?:trial|approv\w*|results?|data|effective|works|cuts?|reduc\w*|fails?|failed)|efficacy|placebo)\b/i],
   ['earnings', 'Earnings or guidance', /\b(earnings|quarterly results|results|revenue|guidance|outlook|forecasts?|profit warning|eps|beats? (?:estimates|expectations)|misses (?:estimates|expectations))\b/i],
   ['rating', 'Analyst rating', /\b(upgrad\w*|downgrad\w*|price target|initiates? coverage|overweight|underweight|outperform|underperform|(?:buy|sell|hold) rating)\b/i],
+  ['win', 'Breakthrough or contract', /\b(breakthrough|(?:wins?|won|awarded|lands?|secures?|signs?)\b.{0,50}\b(?:contracts?|orders?|deal|agreement))\b/i],
 ];
 export const LISTICLE = /\b(should you|is it time|stocks? to (?:buy|watch)|best .{0,20}stocks?|millionaire|here'?s (?:why|what|how)|prediction|could (?:soar|make)|ahead of|what to expect|preview|\d+ (?:stocks|reasons|things))\b/i;
 export const kindOf = (title) => (LISTICLE.test(title) ? null : NEWS_KINDS.find(([, , re]) => re.test(title)) || null);

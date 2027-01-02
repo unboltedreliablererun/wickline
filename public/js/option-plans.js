@@ -13,7 +13,7 @@ import { OptionPractice } from './option-practice-panel.js';
 import { PlanContext, ago, dearness, readings, reportOf, reportSoon } from './option-context.js';
 import { KINDS, basisOf, isSold, kindOf, rules } from './option-kinds.js';
 import { strategyGuide } from './option-guide.js';
-import { alertOf, cleanPlan, cleanPlans, daysTo, isCoin, lowOf, pastMoves, signs, sizeOf, sums, versusFor, volatilityOf } from './option-plan.js';
+import { PLAN_SORTS, alertOf, cleanPlan, cleanPlans, daysTo, gainPct, inGroup, isCoin, planGroups, sortPlans, lowOf, pastMoves, signs, sizeOf, sums, versusFor, volatilityOf } from './option-plan.js';
 
 /** What a new plan starts with: a year for a bought option, five weeks for a sold one. */
 const DEFAULTS = (kind) => { const sold = kind === 'covered' || kind === 'secured'; return { expiry: new Date(Date.now() + (sold ? 35 : 365) * 86400000).toISOString().slice(0, 10), gain: sold ? 50 : 100, loss: sold ? 100 : 50 }; };
@@ -31,12 +31,13 @@ export class OptionPlans {
     this.quotes = new Map(); // plan id → { t, mid, ask, iv, strike, expiry } or { t, error }
     this.form = null;
     this.openId = null;
+    this.view = { sort: 'held', group: '', held: false, ...store.get('optionPlansView', {}) };
     this.chart = new PlanChart();
-    this.practice = new OptionPractice({ body, tell, quote: (c) => this.quote(c), price: (s) => this.price(s), closes: (s) => this.prices.get(s)?.closes, draw: () => this.render(), notes: (p) => this.context.seen(p, this.ivOf(p), isCoin(p.symbol), this.facts(p).list) });
+    this.practice = new OptionPractice({ body, tell, quote: (c) => this.quote(c), price: (s) => this.price(s), closes: (s) => this.prices.get(s)?.closes, draw: () => this.render(), arrange: (l, gain) => sortPlans(l.filter((p) => inGroup(p, this.view.group, (s) => this.industry(s))), this.view.sort, (p) => ({ gain: gain(p), signs: null })), byGain: () => this.view.sort === 'best' || this.view.sort === 'worst', notes: (p) => this.context.seen(p, this.ivOf(p), isCoin(p.symbol), this.facts(p).list) });
     this.context = new PlanContext({ price: (s) => this.price(s), closes: (s) => this.prices.get(s)?.closes, draw: () => this.render() });
     body.addEventListener('click', (e) => this.onClick(e));
     body.addEventListener('submit', (e) => { e.preventDefault(); if (e.target.matches('.pl-form')) this.saveForm(e.target); });
-    body.addEventListener('change', (e) => { if (e.target.matches('.pl-form [name=kind]')) this.otherKind(e.target.form); if (e.target.matches('[data-alert]')) this.change(e.target.dataset.alert, { alert: e.target.checked, told: '' }); });
+    body.addEventListener('change', (e) => { if (e.target.matches('[data-group]')) this.look({ group: e.target.value }); if (e.target.matches('.pl-form [name=kind]')) this.otherKind(e.target.form); if (e.target.matches('[data-alert]')) this.change(e.target.dataset.alert, { alert: e.target.checked, told: '' }); });
     body.addEventListener('keydown', (e) => { if (e.key === 'Escape' && this.form) { e.stopPropagation(); this.form = null; this.render(); } });
     if (tell) later(() => this.tick(), 70000);
   }
@@ -93,7 +94,7 @@ export class OptionPlans {
     try {
       for (const s of new Set(this.list.flatMap((p) => [p.symbol, p.versus]))) { await this.price(s); this.render(); }
       for (const p of this.list) if (!isCoin(p.symbol) && daysTo(p.expiry) > 0) { await this.context.readFacts(p.symbol); this.render(); }
-      for (const p of this.list.filter((x) => (x.bought || x.id === this.openId) && daysTo(x.expiry) > 0)) {
+      for (const p of this.list.filter((x) => daysTo(x.expiry) > 0)) {
         if (this.quotes.get(p.id)?.t > Date.now() - KEEP_MS) continue;
         try {
           const q = await this.quote(p);
@@ -110,6 +111,28 @@ export class OptionPlans {
 
   /** The option's volatility: the chain's now, else what fits the premium typed. */
   ivOf(p) { return this.quotes.get(p.id)?.iv ?? sums(p, this.prices.get(p.symbol)?.now).iv; }
+
+  shownPlans() {
+    const m = new Map(this.list.map((p) => [p, this.measure(p)])), v = this.view;
+    return sortPlans(this.list.filter((p) => inGroup(p, v.group, (s) => this.industry(s)) && (!v.held || p.bought)), v.sort, (p) => m.get(p));
+  }
+
+  look(v) { Object.assign(this.view, v); store.set('optionPlansView', this.view); this.render(); }
+  industry(symbol) { return isCoin(symbol) ? 'Coins' : this.context.factsOf(symbol)?.facts?.industry || ''; }
+  /** What the order goes by: the option's gain, and how many of its signs are there. */
+  measure(p) {
+    const { list, value, price } = this.facts(p);
+    return { gain: daysTo(p.expiry) ? gainPct(p, value, price) : null, signs: list.length && !p.bought ? list.filter((x) => x.ok).length / list.length : null };
+  }
+
+  /** The row above the lists: their order, and only some of them. It is for the practice options too. */
+  barHtml() {
+    const v = this.view, all = [...this.list, ...this.practice.held()], groups = planGroups(all, (s) => this.industry(s));
+    if (all.length < 2) return '';
+    if (v.group && !groups.some(([id]) => id === v.group)) groups.unshift([v.group, v.group.slice(2).replace(/-USD$/, '')]);
+    return `<div class="pl-bar"><div class="pl-sort" role="group" aria-label="Order"><span>Sort</span>${Object.entries(PLAN_SORTS).map(([k, label]) => `<button type="button" data-pl="sort" data-sort="${k}" aria-pressed="${k === v.sort}">${label}</button>`).join('')}</div>
+      <span class="spacer"></span>${groups.length ? `<label>Show <select class="select" data-group aria-label="Which stocks"><option value="">All stocks</option>${[['s:', 'One stock'], ['i:', 'One industry']].map(([k, label]) => { const l = groups.filter(([id]) => id.startsWith(k)); return l.length ? `<optgroup label="${label}">${l.map(([id, name]) => `<option value="${esc(id)}"${id === v.group ? ' selected' : ''}>${esc(name)}</option>`).join('')}</optgroup>` : ''; }).join('')}</select></label>` : ''}<button type="button" class="pl-only" data-pl="held" aria-pressed="${!!v.held}" title="Only options you hold, here or in practice">Open only</button></div>`;
+  }
 
   /** What the signs of an option to sell need besides prices. */
   extras(p, closes) {
@@ -198,6 +221,9 @@ export class OptionPlans {
     if (!b) return;
     const { pl, id } = b.dataset, p = this.list.find((x) => x.id === id);
     if (pl === 'add') this.add();
+    if (pl === 'sort') this.look({ sort: b.dataset.sort });
+    if (pl === 'held') this.look({ held: !this.view.held });
+    if (pl === 'same' && p) this.look({ group: this.view.group === `s:${p.symbol}` ? '' : `s:${p.symbol}` });
     if (pl === 'guide') { this.guide = !this.guide; this.render(); }
     if (pl === 'cancel') { this.form = null; this.render(); }
     if (pl === 'fill') this.fill(b.closest('form'), b);
@@ -227,11 +253,11 @@ export class OptionPlans {
   card(p) {
     const { own, price, list, value } = this.facts(p), s = sums(p, price), left = daysTo(p.expiry), q = this.quotes.get(p.id), met = list.filter((x) => x.ok).length, open = this.openId === p.id;
     const sold = isSold(p), plain = kindOf(p) === 'call' || kindOf(p) === 'put', r = (x) => (x > 0 ? (x / s.cost) * 100 : null), stat = (label, v, small = '', k = '', tip = '') => `<div class="st-kpi"${tip ? ` title="${esc(tip)}"` : ''}><span>${label}</span><b class="${k}">${v}</b><small>${small}</small></div>`;
-    const gain = p.bought && value > 0 && plain ? (value / p.premium - 1) * 100 : null, held = p.bought && value > 0 && !plain && price > 0 ? (sold ? p.premium - value : value - p.premium) * sizeOf(p.symbol) * p.count : null, unit = isCoin(p.symbol) ? 'coin' : 'share';
+    const gain = p.bought && value > 0 && plain ? (value / p.premium - 1) * 100 : null, held = value > 0 && !plain && price > 0 ? (sold ? p.premium - value : value - p.premium) * sizeOf(p.symbol) * p.count : null, unit = isCoin(p.symbol) ? 'coin' : 'share';
     const head = `<div class="pl-head"><button class="ev-link" data-pl="open" data-id="${esc(p.id)}" aria-expanded="${open}"><b>${esc(labelOf(p.symbol))}</b> ${money(p.strike)} ${p.type === 'C' ? 'call' : 'put'}, ${esc(day(p.expiry))}</button>
       ${plain ? '' : `<span class="sc-tag">${rules(p).label}</span>`}<span class="sc-tag ${p.bought ? 'up' : 'info'}">${p.bought ? (sold ? 'Sold' : 'Bought') : left ? 'Waiting' : 'Expired'}</span>${list.length && !p.bought ? `<span class="sc-tag ${met === list.length ? 'up' : ''}">${met} of ${list.length} signs</span>` : ''}${this.reportTag(p)}<span class="spacer"></span>
       <label class="nw-check" title="${p.bought ? `When it passes your gain or loss${sold ? ', or the stock passes your strike' : ''}` : kindOf(p) === 'call' || sold ? 'When all the signs are there' : 'This one has no signs: the alert works once you have bought it'}"><input type="checkbox" data-alert="${esc(p.id)}"${p.alert ? ' checked' : ''}> Alert me</label>
-      <button class="sc-stat link" data-pl="chart" data-id="${esc(p.id)}">Chart</button>${this.practice.buttonFor(p)}${p.bought ? '' : `<button class="sc-stat link" data-pl="bought" data-id="${esc(p.id)}">I ${sold ? 'sold' : 'bought'} it</button>`}<button class="sc-stat link" data-pl="edit" data-id="${esc(p.id)}">Edit</button><button class="sc-stat link" data-pl="delete" data-id="${esc(p.id)}">Delete</button></div>`;
+      <button class="sc-stat link" data-pl="same" data-id="${esc(p.id)}" title="${this.view.group === `s:${p.symbol}` ? 'Show all stocks again' : `Only the options on ${esc(labelOf(p.symbol))}`}">${this.view.group === `s:${p.symbol}` ? 'All stocks' : 'Same stock'}</button><button class="sc-stat link" data-pl="chart" data-id="${esc(p.id)}">Chart</button>${this.practice.buttonFor(p)}${p.bought ? '' : `<button class="sc-stat link" data-pl="bought" data-id="${esc(p.id)}">I ${sold ? 'sold' : 'bought'} it</button>`}<button class="sc-stat link" data-pl="edit" data-id="${esc(p.id)}">Edit</button><button class="sc-stat link" data-pl="delete" data-id="${esc(p.id)}">Delete</button></div>`;
     const stats = plain ? null : rules(p).shares && !(basisOf(p, price) > 0) ? `<p class="muted pl-wait">${own?.error ? esc(own.error) : 'Loading prices…'}</p>` : `<div class="st-kpis">${[
       stat('Price now', money(price), own?.error ? esc(own.error) : own ? (rules(p).shares && p.basis > 0 ? `you paid ${money(p.basis)}` : '') : 'Loading…'),
       price > 0 || !rules(p).shares ? stat('Money needed', money(s.cost), s.share == null ? '' : `${fixed(s.share, 0)}% of your money`, s.share > 100 ? 'down' : '', { covered: 'The shares, less the premium', secured: 'The cash set aside for the shares, less the premium', protect: 'The shares and the premium' }[kindOf(p)]) : '',
@@ -241,13 +267,14 @@ export class OptionPlans {
       stat('Break-even', money(s.even), s.need == null ? '' : `${pct(s.need, 1)} from now`),
       stat('Chance of a profit', s.chance == null ? '—' : `${fixed(s.chance, 0)}%`, s.past == null ? '' : `${fixed(s.past, 0)}% to pass the strike`, '', 'What the option\'s own price says, an estimate'),
       stat('Time left', `${left} day${left === 1 ? '' : 's'}`, ''),
-      ...(p.bought ? [stat('Option so far', held == null ? '—' : `${held > 0 ? '+' : held < 0 ? '−' : ''}${money(Math.abs(held))}`, held == null ? esc(q?.error || 'Loading…') : rules(p).shares ? `shares ${pct((price / basisOf(p, price) - 1) * 100, 1)}` : `${money(value)} now, paid ${money(p.premium)}`, cls(held), 'The option alone, closed now')] : []),
+      ...(p.bought || held != null ? [stat(p.bought ? 'Option so far' : 'Since you planned it', held == null ? '—' : `${held > 0 ? '+' : held < 0 ? '−' : ''}${money(Math.abs(held))}`, held == null ? esc(q?.error || 'Loading…') : rules(p).shares ? `shares ${pct((price / basisOf(p, price) - 1) * 100, 1)}` : `${money(value)} now, paid ${money(p.premium)}`, cls(held), 'The option alone, closed now')] : []),
     ].join('')}</div>`, buys = `<div class="st-kpis">${[
       stat('Price now', money(price), own?.error ? esc(own.error) : own ? '' : 'Loading…'),
       stat('Cost', money(s.cost), s.share == null ? 'the most you can lose' : `${fixed(s.share, 0)}% of your money`, s.share > 10 ? 'down' : '', 'The most you can lose: all of it, if the price isn\'t past the strike at expiry'),
       stat('Break-even', money(s.even), s.need == null ? '' : `${pct(s.need, 1)} from now`, '', `At expiry: strike ${p.type === 'C' ? 'plus' : 'minus'} premium`),
       stat('Time left', `${left} day${left === 1 ? '' : 's'}`, ''),
       stat('Market\'s chance', s.chance == null ? '—' : `${fixed(s.chance, 0)}%`, 'of ending past break-even', '', 'What the option\'s own price says, an estimate'),
+      ...(!p.bought && value > 0 ? [stat('Option now', money(value), `${pct((value / p.premium - 1) * 100)} since you planned it`, cls(value - p.premium), `A ${unit}. Your plan has ${money(p.premium)}`)] : []),
       ...(p.bought ? [stat('Worth now', value ? money(value * sizeOf(p.symbol) * p.count) : '—', gain == null ? esc(q?.error || 'Loading…') : pct(gain), cls(gain), `${value ? money(value) : '—'} a ${unit}, paid ${money(p.premium)}`)] : []),
     ].join('')}</div>`;
     return `<section class="pl-card">${head}${stats ?? buys}${open ? this.details(p, { own, price, list, s, value }) : ''}</section>`;
@@ -285,7 +312,7 @@ export class OptionPlans {
     this.drawn = this.form;
     const scroll = this.body.querySelector('.pl-list')?.scrollTop || 0;
     this.body.innerHTML = `<div class="nw-tools"><button class="btn-primary ev-add" data-pl="add">New plan</button><button class="btn-ghost ev-add" data-pl="guide" aria-expanded="${!!this.guide}">Which strategy?</button><span class="muted">Options you think of buying, or have bought. Wickline never buys or sells with real money.</span></div>
-      ${this.form ? this.formHtml() : ''}<div class="pl-list">${this.guide ? strategyGuide() : ''}${this.practice.html()}${this.list.length ? [...this.list].sort((a, b) => b.bought - a.bought || (a.expiry < b.expiry ? -1 : 1)).map((p) => this.card(p)).join('') : this.form ? '' : '<div class="st-empty"><b>No plans yet</b><span>Add one with its strike, expiry and premium to see what it needs to make money, and the signs to wait for.</span></div>'}
+      ${this.form ? this.formHtml() : ''}<div class="pl-list">${this.guide ? strategyGuide() : ''}${this.barHtml()}${this.practice.html()}${this.list.length ? this.shownPlans().map((p) => this.card(p)).join('') || '<p class="muted pl-wait">No plan fits what is chosen above.</p>' : this.form ? '' : '<div class="st-empty"><b>No plans yet</b><span>Add one with its strike, expiry and premium to see what it needs to make money, and the signs to wait for.</span></div>'}
       ${this.list.length ? '<p class="muted ev-foot">The signs come from tests on past prices that had few cases, so all of them together still isn\'t a promise. The chart assumes that the option\'s volatility stays as it is. After a big fall it often drops, and then you have less than it shows.</p>' : ''}</div>`;
     this.body.querySelector('.pl-list').scrollTop = scroll;
     this.chart.mount(this.body.querySelector('.pl-chart'));

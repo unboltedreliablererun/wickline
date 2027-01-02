@@ -18,14 +18,16 @@ const cls = (v) => (v > 0 ? 'up' : v < 0 ? 'down' : '');
 const when = (ms) => new Date(ms).toLocaleDateString(locale, { day: 'numeric', month: 'short' });
 const day = (d) => new Date(`${d}T00:00:00Z`).toLocaleDateString(locale, { timeZone: 'UTC', day: 'numeric', month: 'short', year: '2-digit' });
 const nameOf = (x) => `${labelOf(x.symbol)} ${x.strike} ${x.type === 'C' ? 'call' : 'put'}, ${day(x.expiry)}`;
+/** An open position as if it were closed at the last prices, its shares too; null without one. */
+const asSold = (p) => (p.mark == null ? null : { ...p, got: p.mark, endSpot: p.now, how: 'sold' });
 /** The strategy, where it isn't just a bought option. */
 const tagOf = (x) => (['call', 'put'].includes(kindOf(x)) ? '' : ` <span class="sc-tag">${rules(x).label}</span>`);
 const many = (n) => `${n} contract${n === 1 ? '' : 's'}`;
 
 export class OptionPractice {
-  /** quote(contract), price(symbol), closes(symbol), draw(): the plans' own. tell: shows an alert, or null. notes(plan): what is known about it now, kept with the trade. */
-  constructor({ body, quote, price, closes, draw, tell, notes }) {
-    Object.assign(this, { body, quote, price, closes, draw, tell, notes });
+  /** quote(contract), price(symbol), closes(symbol), draw(): the plans' own. tell: shows an alert, or null. notes(plan): what is known about it now, kept with the trade. arrange(list, gain): those the page is to show, in its order; byGain(): whether that is by what they made. */
+  constructor({ body, quote, price, closes, draw, tell, notes, arrange = (l) => l, byGain }) {
+    Object.assign(this, { body, quote, price, closes, draw, tell, notes, arrange, byGain });
     this.ticket = null; // the order being written: { side, of, contract…, q, error }
     this.errors = new Map(); // position or order id → why there is no quote
     this.seen = new Map(); // position id → when it was last quoted
@@ -44,6 +46,7 @@ export class OptionPractice {
     return true;
   }
   get busy() { const a = this.account; return !!a && a.orders.length + a.open.length > 0; }
+  held() { return this.account?.open || []; }
   get waiting() { return !!this.account?.orders.length; }
   /** True while something is typed: then the page isn't drawn again. */
   get typing() { return !!this.ticket && this.ticket === this.drawn && !!this.body.querySelector('.pr-ticket'); }
@@ -197,7 +200,7 @@ export class OptionPractice {
     }
     const s = totals(a), r = record(a), stat = (label, v, small = '', k = '', tip = '') => `<div class="st-kpi"${tip ? ` title="${esc(tip)}"` : ''}><span>${label}</span><b class="${k}">${v}</b><small>${small}</small></div>`;
     const table = (title, heads, rows) => (rows.length ? `<h4>${title}</h4><div class="pr-scroll"><table class="ev-table"><thead><tr>${heads.map((h) => `<th>${h}</th>`).join('')}</tr></thead><tbody>${rows.map((c) => `<tr>${c.map((x) => (Array.isArray(x) ? `<td class="${x[1]}">${x[0]}</td>` : `<td>${x}</td>`)).join('')}</tr>`).join('')}</tbody></table></div>` : '');
-    const waits = (o) => this.errors.get(o.id) || (!inHours() ? 'The US market is closed' : `The price has to come to ${usd(o.limit)}`);
+    const closed = this.arrange(a.closed, pctOf), byTime = [...closed].sort((x, y) => y.end - x.end), waits = (o) => this.errors.get(o.id) || (!inHours() ? 'The US market is closed' : `The price has to come to ${usd(o.limit)}`);
     return `<section class="pl-card pr"><div class="pl-head"><b>Practice account</b><span class="sc-tag info">Pretend money</span><span class="spacer"></span><button class="sc-stat link" data-pr="save">Download for review</button><button class="sc-stat link" data-pr="reset">Start over</button></div>
       <div class="st-kpis">${[
         stat('Account', usd(s.total, 0), `${pct(s.pct, 1)} from ${usd(a.start, 0)}`, cls(s.result), 'The cash plus what the open options, and their shares, are worth now'),
@@ -208,11 +211,11 @@ export class OptionPractice {
       ].join('')}</div>
       ${this.ticket ? this.ticketHtml() : ''}
       <div class="pr-lists">${table('Waiting orders', ['Order', 'Contracts', 'Limit', 'Waiting because', ''], a.orders.map((o) => [`${(o.side === 'buy') !== isSold(o) ? 'Buy' : 'Sell'} ${esc(nameOf(o))}${tagOf(o)}`, o.count, usd(o.limit), esc(waits(o)), `<button class="sc-stat link" data-pr="cancel" data-id="${esc(o.id)}">Cancel</button>`]))}
-      ${table('Open options', ['Option', 'Contracts', 'Opened at', 'Now', 'Result', 'Left', ''], a.open.map((p) => {
-        const sold = p.mark == null ? null : { ...p, got: p.mark, how: 'sold' }, v = sold && profitOf(sold), err = this.errors.get(p.id);
+      ${table('Open options', ['Option', 'Contracts', 'Opened at', 'Now', 'Result', 'Left', ''], this.arrange(a.open, (p) => (asSold(p) ? pctOf(asSold(p)) : null)).map((p) => {
+        const sold = asSold(p), v = sold && profitOf(sold), err = this.errors.get(p.id);
         return [`${esc(nameOf(p))}${tagOf(p)}`, p.count, usd(p.paid), `<span title="${esc(err || 'What closing it would bring or cost, from the last prices seen')}">${p.mark == null ? '—' : usd(p.mark)}${err ? ' (old)' : ''}</span>`, sold ? [`${gainOf(v)} (${pct(pctOf(sold))})`, cls(v)] : '—', daysTo(p.expiry) ? `${daysTo(p.expiry)} days` : 'Settling', daysTo(p.expiry) ? `<button class="sc-stat link" data-pr="sell" data-id="${esc(p.id)}">${isSold(p) ? 'Buy back' : 'Sell'}</button>` : ''];
       }))}
-      ${table('Closed trades', ['Option', 'Contracts', 'Held', 'Opened at', 'Closed at', 'Result', 'Stock'], [...a.closed].reverse().slice(0, 50).map((t) => [`${esc(nameOf(t))}${tagOf(t)}`, t.count, `${when(t.at)} – ${when(t.end)}`, usd(t.paid), t.how === 'expired' ? (isSold(t) ? (t.got > 0 ? (t.type === 'C' ? 'Shares sold at the strike' : 'Shares bought at the strike') : 'Expired, premium kept') : `${usd(t.got)} at expiry`) : usd(t.got), [`${gainOf(profitOf(t))} (${pct(pctOf(t))})`, cls(profitOf(t))], t.spot && t.endSpot ? pct((t.endSpot / t.spot - 1) * 100, 1) : '—']))}</div>
+      ${table('Closed trades', ['Option', 'Contracts', 'Held', 'Opened at', 'Closed at', 'Result', 'Stock'], (this.byGain?.() ? closed : byTime).slice(0, 50).map((t) => [`${esc(nameOf(t))}${tagOf(t)}`, t.count, `${when(t.at)} – ${when(t.end)}`, usd(t.paid), t.how === 'expired' ? (isSold(t) ? (t.got > 0 ? (t.type === 'C' ? 'Shares sold at the strike' : 'Shares bought at the strike') : 'Expired, premium kept') : `${usd(t.got)} at expiry`) : usd(t.got), [`${gainOf(profitOf(t))} (${pct(pctOf(t))})`, cls(profitOf(t))], t.spot && t.endSpot ? pct((t.endSpot / t.spot - 1) * 100, 1) : '—']))}</div>
       <p class="muted ev-foot">${a.orders.length + a.open.length + a.closed.length ? '' : 'Press "Practice buy" or "Practice sell" on a plan below to start. '}Prices are about 15 minutes late. Results include a fee of ${usd(FEE)} a contract each way, as on Binance, but none for shares. Shares go along with their option: both are closed together. Real orders can still fill worse.</p></section>`;
   }
 }
